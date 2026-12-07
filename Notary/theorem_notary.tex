@@ -166,9 +166,10 @@ checker, axiom policy, and outcome, either alongside prechecked proof artifacts
 or through a small statement interface. Without the upstream proof loaded in
 Lean, a consumer in that proposed small-interface extension represents the
 attested theorem either as an explicit hypothesis in the downstream theorem type
-or as a named, certificate-bound assumption recorded in the axiom summary (an
-option rejected by the strict profile, which admits only Level~3 replayed
-theorems); any derived publication discloses that reliance until full proof
+or as a named, certificate-bound assumption recorded in the axiom summary (named
+non-foundational assumptions and unreplayed small-interface theorems are rejected
+by the strict profile, which requires the consumer to have replayed the theorem's
+proof at Level~3, either freshly or via its own local receipt); any derived publication discloses that reliance until full proof
 replay discharges it. The Lean prototype implements local receipt reuse and the
 archive-based prechecked-artifact handoff; portable auditor attestations with
 small statement interfaces are a proposed extension.
@@ -236,7 +237,9 @@ proof objects checkable by the named kernel under an explicitly permitted
 foundation. For complete Level~3 closure, every theorem obligation beyond that
 foundation is discharged by proof, and signing or registry inclusion cannot
 grant foundational axiom status to an unproved assertion; any Level~2 reliance
-on an external check remains explicitly disclosed as an unreplayed premise. The
+on an external check remains explicitly disclosed in the acceptance metadata
+(and, in the proposed small-interface mode without loaded proofs, as an explicit
+hypothesis or named assumption). The
 foundational axioms themselves are disclosed and remain subject to the
 consumer's policy. Ordinary Lean imports already support this form of
 proof-based abstraction. The protocol preserves its inspectable justification
