@@ -31,7 +31,7 @@ Verified via `python scripts/test_notary_profile.py` (20 tests spanning 15 `atta
 
 ## 2. Level 2b Portable Small-Interface Attestation (`theorem-notary/portable-attestation/v1`)
 
-Verified via `python scripts/test_notary_attestation.py` against pinned `leanprover/lean4:v4.30.0-rc2` (`Mathlib` commit `54e71fa9173471d591658f5380c46aaf050bbaae`; prebuilt local `Init` and `Mathlib` `.olean`s remain in the local TCB under `lean --trust=0`). All measurements recorded in [`attestation-result.json`](attestation-result.json).
+Verified via `python scripts/test_notary_attestation.py` against pinned `leanprover/lean4:v4.30.0-rc2` (`Mathlib` commit `54e71fa9173471d591658f5380c46aaf050bbaae`; prebuilt local `Init` and `Mathlib` `.olean`s remain in the local TCB under `lean --trust=0`, and preventing elaboration-time side effects inside `interface_files` relies on Glass-Box inspection, auditor review, or OS sandboxing while `mathlib_commit` relies on consumer manifest pinning). All measurements recorded in [`attestation-result.json`](attestation-result.json).
 
 ### Multi-Hop `Init` Chain & Erdős Problem 848 Measurements
 
