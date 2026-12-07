@@ -182,13 +182,18 @@ statement, a dependency or the checking policy calls for evidence covering
 the new scope. Editing an unrelated downstream proof leaves the upstream
 check applicable.
 
-At Level~2, signatures authenticate the issuer's report and digests bind it
-to particular artifacts. The consumer chooses which issuers and checking
-policies it accepts. A genuine report can still describe a check under a
-broader axiom policy than the project permits. Comparing the recorded scope
-with the project's own policy catches that ordinary error. Reliance on an
-external report also assumes that the auditor executed the stated check
-correctly and retained control of the signing key.
+At Level~2, each variant relies on a distinct record: local receipt reuse
+authenticates the consumer's own saved replay result; prechecked-artifact
+handoff verifies restored compiled artifacts against a consumer-selected
+immutable release manifest and accepts the kernel check recorded for that
+upstream release; and portable notary reuse checks an auditor's signature on an
+external report and binds its digests to the selected artifacts. Whenever an
+external check report is used, the consumer chooses which issuers and checking
+policies it accepts. A genuine report can still describe a check under a broader
+axiom policy than the project permits. Comparing the recorded scope with the
+project's own policy catches that ordinary error. Reliance on an external report
+also assumes that the stated upstream check was executed properly and, for
+signed attestations, that the auditor retained control of the signing key.
 
 \subsection{Why this matters for mathematical iteration}
 
@@ -638,8 +643,10 @@ compares the declaration records retained in the individual imported modules.
 Where a supplied module shares a declaration name with another module, the
 records must agree structurally, including the proof body. This check precedes
 reliance on the merged environment: a same-type theorem with a different proof
-cannot discharge an earlier component's unproved obligation. Each inherited
-module must also retain exactly the same ordered proof-data parts in its parent.
+cannot discharge an earlier component's unproved obligation. When a parent
+publication bundles an inherited module, its module inventory must preserve the
+exact same ordered list of proof-data parts (exported, server, and private) as
+the inherited publication itself, so the parent cannot omit or reorder a part.
 
 For each certificate, the object must be a theorem in the original proof data.
 Its type and universe parameters must agree with the replayed declaration.
