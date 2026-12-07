@@ -32,13 +32,13 @@ and foundational axioms publicly available for inspection and checking. The
 logical justification behind it. Eligible proofs are complete and checkable
 by the kernel, the proof assistant's logical core, under the permitted
 foundational axioms. A certificate binds each theorem to that precise material;
-provider signatures record who supplied it. Receiving projects check the
-inherited certificates and retain authenticated records of their own checks.
-They can reuse those records when the bound inputs and checking conditions
-remain unchanged. New theorems enter the same publication cycle. A reference
-implementation for the Lean proof assistant specifies the checks and integrates
-them into project builds. Evaluation follows actual theorem use across
-independent projects, examines a large archived formalization, and attempts
+provider signatures record who supplied it. We distinguish identifying a
+publication, relying on a recorded check in routine development, and independently
+replaying the proof. The Lean implementation reuses a consumer's authenticated
+local check, and an archive adapter for a large archived formalization checks a
+new downstream declaration against previously checked artifacts without
+replaying the upstream proof. We also describe how a project could rely on a
+designated auditor's signed check report. Evaluation follows actual theorem use across projects and attempts
 statement substitution, concealment of dependencies, and forgery of prior
 checking results. The protocol supplies a common publication and acceptance
 contract through which completed proofs support cumulative human and automated
@@ -133,12 +133,56 @@ project can thus become an explicit input to another publication cycle.
 \emph{Provider credit} is a signed supply record: it identifies the key used
 to supply a component. Anyone may provide
 one, and several providers may supply the same component; this attribution adds
-no logical authority. Each consumer checks the proof basis or reuses its own
-authenticated acceptance. Here the \emph{checking scope} is the precise material,
+no logical authority. In the strict Lean profile, each consumer checks the proof
+basis or reuses its own authenticated acceptance. Here the \emph{checking scope} is the precise material,
 checker, and logical policy covered by that decision; reuse requires them to
 remain unchanged. Registries index publications, and mirrors distribute copies,
 while acceptance remains with the receiving project. The reference implementation
 in Section~\ref{sec:lean} demonstrates these rules in Lean and ordinary project builds.
+
+\subsection{Three levels of assurance in downstream use}
+\label{sec:reuse-levels}
+
+Suppose a team edits a new proof that uses a published lemma. The edit calls
+for checking the new argument. Whether it also calls for replaying the lemma
+depends on what evidence the team already has and whether it still applies.
+
+\textbf{Level 1. Identify the publication.} The consumer checks the selected
+component identifier and the provider's signature. This establishes which
+publication the key holder supplied. The proof may be located and inspected
+from this record. The separate question of who checked it remains open.
+
+\textbf{Level 2. Rely on a recorded check.} In routine development, the team
+can check its new proof using a previously recorded check in two ways. In
+\emph{local receipt reuse}, a consumer that performed the original replay
+authenticates its saved receipt and verifies that the bound inputs and policy
+still match. In \emph{notary reuse}, the team accepts a check report signed by
+a designated auditor covering the exact theorem and its definitions, proof and
+dependency digests, checker, axiom policy, and outcome. One upstream check can
+then serve several consumers, either alongside prechecked proof artifacts or
+through a small statement interface. Without the upstream proof loaded in Lean,
+a consumer represents the attested theorem either as an explicit hypothesis in
+the downstream theorem type or as a named, certificate-bound assumption
+recorded in the axiom summary; any derived publication discloses that reliance
+until full proof replay discharges it. The Lean prototype implements local
+receipt reuse and prechecked-artifact handoff; portable auditor attestations
+with small statement interfaces are a proposed extension.
+
+\textbf{Level 3. Independently replay the complete proof.} A consumer that needs
+its own first-hand check obtains the proof data and its dependency closure and
+replays them through its chosen kernel under the declared foundation. The
+consumer can retain this result for subsequent Level~2 use. A change to the
+statement, a dependency or the checking policy calls for evidence covering
+the new scope. Editing an unrelated downstream proof leaves the upstream
+check applicable.
+
+At Level~2, signatures authenticate the issuer's report and digests bind it
+to particular artifacts. The consumer chooses which issuers and checking
+policies it accepts. A genuine report can still describe a check under a
+broader axiom policy than the project permits. Comparing the recorded scope
+with the project's own policy catches that ordinary error. Reliance on an
+external report also assumes that the auditor executed the stated check
+correctly and retained control of the signing key.
 
 \subsection{Why this matters for mathematical iteration}
 
@@ -173,20 +217,23 @@ would justify adoption and a future automated mathematical laboratory.
 
 \section{Protocol objects and participants}
 
-The participants are a provider, a publication registry or mirror, and a
-consumer. A provider assembles an already checkable component and publishes a
-credit record. A registry supplies discovery and distribution. A consumer
-chooses the component it intends to use and applies its own acceptance policy.
-One person may play several roles, and several providers may supply the same
-component. Registry membership and provider reputation are not premises of
+The core participants are a provider, a publication registry or mirror, and a
+consumer; in the Level~2 notary extension, a designated auditor may also sign
+portable check reports. A provider assembles an already checkable component and
+publishes a credit record. A registry supplies discovery and distribution. A
+consumer chooses the component it intends to use and applies its own acceptance
+policy. One person may play several roles, and several providers may supply the
+same component. Registry membership and provider reputation are not premises of
 the mathematical acceptance rule.
 
-The admissible components are \emph{Kernel-Only}: exported statements have
-complete proof objects checkable by the named kernel under an explicitly
-permitted foundation. Every additional theorem obligation must be discharged.
-An arbitrary assertion cannot acquire axiom status through signing or registry
-inclusion. The foundational axioms themselves are disclosed and remain subject
-to the consumer's policy. Ordinary Lean imports already support this form of
+Published components are \emph{Kernel-Only}: exported statements have complete
+proof objects checkable by the named kernel under an explicitly permitted
+foundation. For complete Level~3 closure, every theorem obligation beyond that
+foundation is discharged by proof, and signing or registry inclusion cannot
+grant foundational axiom status to an unproved assertion; any Level~2 reliance
+on an external check remains explicitly disclosed as an unreplayed premise. The
+foundational axioms themselves are disclosed and remain subject to the
+consumer's policy. Ordinary Lean imports already support this form of
 proof-based abstraction. The protocol preserves its inspectable justification
 across separately published components and their derived publications.
 
@@ -222,7 +269,7 @@ Proof realization & Fixes source, proof bytes, dependency publications, and chec
 Declaration certificate & Binds one exact theorem interface and allowed foundation to a realization.\\
 Provider credit & Signs the certificate identity and records a provider key and declared name.\\
 Consumer lock & Fixes the component identities selected independently by the consumer.\\
-Acceptance record & Records the consumer's actual check and the scope within which it may be reused.\\
+Acceptance record & Records an executed check and its reusable scope, authenticated locally by a consumer or signed by a designated auditor.\\
 \bottomrule
 \end{tabularx}
 \caption{Distinct objects for publication, selection, and mathematical admission.}
@@ -328,7 +375,7 @@ The source, proof and interface bindings change mathematical identity; another
 valid credit preserves that identity. Mirrors may change download locations
 without changing the consumer's selection.
 
-\subsection{Consumer admission algorithm}
+\subsection{Consumer admission in the strict profile}
 \label{sec:admission}
 
 The inputs are a received bundle, an independently selected consumer lock, a
@@ -340,7 +387,7 @@ publications, including an inner conclusion that the chosen outer theorem
 does not use. Otherwise, a valid outer proof could carry an unchecked inner
 claim into the accepted collection.
 
-A conforming admission procedure performs the following checks in order:
+The strict profile performs the following checks in order:
 \begin{enumerate}
 \item \textbf{Select and validate the object.} Enforce the supported schema and
 profile; recompute bundle and certificate identities; require the selected
@@ -380,7 +427,8 @@ covers object integrity and attribution. The latter two additionally cover an
 actual proof check under the recorded scope, performed now or retained locally.
 This distinction must remain visible to both the build and the reader of its
 result. Both fresh and reused decisions remain subject to the same controlled-use
-and build-dependency requirements. No transition constructs a theorem from a signature.
+and build-dependency requirements. Within this strict profile, no transition
+accepts an unreplayed theorem from a signature.
 
 \subsection{Keeping acceptance valid through use}
 
@@ -751,12 +799,15 @@ why those features matter. The certificate binds that selection to the actual
 declaration and proof archive, so later consumers can identify the supplied
 formal result and inspect its checking history.
 
-Restoring this case required about 30 GiB of archive downloads. Its historical
-kernel archive is accepted under an explicit, immutable archive policy, and
-the new external consumer was checked separately. The experiment does not
-claim a fresh complete replay of the upstream proof under the new generic
-profile. These two assurance histories remain visible instead of being
-collapsed into one label.
+This case demonstrates how the cost of an upstream check can be shared with a
+downstream project. The adapter matched the restored files against the immutable
+archive manifest and relied on the kernel check recorded for that release.
+Lean checked the downstream alias against the original all-$N$ theorem, with
+the same three permitted foundational axioms. This handoff required zero fresh
+upstream replays. Restoring the archive required about 30 GiB of downloads.
+Thus the experiment demonstrates reuse of the completed proof check at
+Level~2 with the archived proof artifacts present. Import using only a signed
+attestation and a small interface would require a separate experiment.
 
 \section{Adversarial evaluation and cost}
 
@@ -885,11 +936,13 @@ available, and network downloads were outside the timed operations. Successful p
 were retained during the completed evaluation; their reuse is recorded
 separately from fresh consumer admission.
 
-The measured reuse path preserves the earlier kernel check through an
-authenticated record and validation of its current scope. In this experiment,
-that changes the consumer's operation from replaying the environment to
-checking the bound inputs and retained decision. Fresh admission checks the
-complete supplied environment. Checked persistent environments, proof-closure
+In the small experiment, moving from fresh replay to reuse of the consumer's
+own check reduced admission time from 64.8 to 3.0 seconds. Both operations
+covered the same published input. The 0.005-second measurement covers content
+and provider credit alone (Level~1). The large archive case establishes that an
+upstream replay was avoided during an actual handoff. Its end-to-end speedup
+and the cost of consuming a portable auditor attestation were not measured.
+Checked persistent environments, proof-closure
 deduplication, and declaration-level reuse are further opportunities to retain
 more completed work under the same binding and coverage requirements.
 
@@ -935,7 +988,10 @@ already performs the relevant work. The protocol's proposed benefit is a
 common exchange and acceptance contract that the next project can consume,
 reducing the need to reconstruct and maintain those agreements separately.
 Existing tools can implement that contract; adoption need not require a new
-checker or registry.
+checker or registry. In particular, a Comparator-style trusted challenge module
+supplies the small statement interface needed for portable Level~2 notary
+attestations when paired with signed check reports and inherited dependency
+disclosures.
 
 An independent-consumer study can test this benefit by publishing, consuming,
 updating, and republishing the same components under both workflows. It should
