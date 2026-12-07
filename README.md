@@ -1,6 +1,10 @@
 # Theorem Notary
 
-**Theorem Notary** is a Glass-Box protocol (pairing compact theorem statement interfaces with permanently addressable full proof archives) and Lean 4.30 reference implementation for reusing kernel-checked theorems across projects **without repeatedly replaying or downloading gigabyte `.olean` proof trees**.
+The Lean proof of Erdős Problem 848 establishes an upper bound that fits on one line. Its proof archive includes the certificates for the finite cases and contains 30,638 compiled modules, **30.03 GiB compressed**. How much of that archive should you need to prove a corollary in another project?
+
+Theorem Notary lets you develop against a small, signed theorem interface and check your finished work against the original proof. Upstream, the Lean kernel checks the proof, and an auditor signs a record tying the exact statement file to the checked archive and its axiom list. Downstream, you verify that record and use the theorem as a named premise. Lean checks your new proof and shows the premise in `#print axioms`.
+
+For Problem 848, a project with compatible prebuilt Mathlib needed just **11,433 bytes** for the statement file and signed record. At release, we linked the **same downstream Lean file** to the original theorem. Both corollaries compiled unchanged, and Lean reported only `propext`, `Classical.choice`, and `Quot.sound`. [Development check](Notary/erdos848-portable-result.json) · [Release check](Notary/erdos848-archive-result.json)
 
 ## The Verification-Cost Problem
 
