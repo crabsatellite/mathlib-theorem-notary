@@ -153,20 +153,25 @@ publication the key holder supplied. The proof may be located and inspected
 from this record. The separate question of who checked it remains open.
 
 \textbf{Level 2. Rely on a recorded check.} In routine development, the team
-can check its new proof using a previously recorded check in two ways. In
+can check its new proof using a previously recorded check in three ways. In
 \emph{local receipt reuse}, a consumer that performed the original replay
 authenticates its saved receipt and verifies that the bound inputs and policy
-still match. In \emph{notary reuse}, the team accepts a check report signed by
-a designated auditor covering the exact theorem and its definitions, proof and
-dependency digests, checker, axiom policy, and outcome. One upstream check can
-then serve several consumers, either alongside prechecked proof artifacts or
-through a small statement interface. Without the upstream proof loaded in Lean,
-a consumer represents the attested theorem either as an explicit hypothesis in
-the downstream theorem type or as a named, certificate-bound assumption
-recorded in the axiom summary; any derived publication discloses that reliance
-until full proof replay discharges it. The Lean prototype implements local
-receipt reuse and prechecked-artifact handoff; portable auditor attestations
-with small statement interfaces are a proposed extension.
+still match. In \emph{prechecked-artifact handoff}, a consumer verifies restored
+compiled artifacts against an immutable release manifest, typechecks its own
+downstream declarations against them, and accepts the kernel check recorded for
+that upstream release without running full upstream replay. In \emph{portable
+notary reuse}, the team accepts a check report signed by a designated auditor
+covering the exact theorem and its definitions, proof and dependency digests,
+checker, axiom policy, and outcome, either alongside prechecked proof artifacts
+or through a small statement interface. Without the upstream proof loaded in
+Lean, a consumer in that proposed small-interface extension represents the
+attested theorem either as an explicit hypothesis in the downstream theorem type
+or as a named, certificate-bound assumption recorded in the axiom summary (an
+option rejected by the strict profile, which admits only Level~3 replayed
+theorems); any derived publication discloses that reliance until full proof
+replay discharges it. The Lean prototype implements local receipt reuse and the
+archive-based prechecked-artifact handoff; portable auditor attestations with
+small statement interfaces are a proposed extension.
 
 \textbf{Level 3. Independently replay the complete proof.} A consumer that needs
 its own first-hand check obtains the proof data and its dependency closure and
@@ -254,9 +259,12 @@ A \emph{proof
 realization} is a fixed collection of source and proof data under a named
 checking profile, which specifies how the component is to be checked.
 A \emph{declaration certificate} selects an actual theorem
-within that realization and records its full interface. The interface includes
-the declaration name, type expression (the formal representation of the statement), universe parameters describing levels
-in Lean's hierarchy of types, and the identity of the environment that gives its referenced constants meaning. Interface comparison uses these structural fields even when display formulas
+within that realization and records its full interface. The interface specifies
+the declaration name, type expression (the formal representation of the
+statement), and universe parameters describing levels in Lean's hierarchy of
+types; the certificate's bound proof realization supplies the environment that
+gives its referenced constants meaning. Interface comparison uses these
+structural fields together with that bound environment even when display formulas
 coincide.
 
 \begin{table}[ht]
@@ -269,7 +277,7 @@ Proof realization & Fixes source, proof bytes, dependency publications, and chec
 Declaration certificate & Binds one exact theorem interface and allowed foundation to a realization.\\
 Provider credit & Signs the certificate identity and records a provider key and declared name.\\
 Consumer lock & Fixes the component identities selected independently by the consumer.\\
-Acceptance record & Records an executed check and its reusable scope, authenticated locally by a consumer or signed by a designated auditor.\\
+Acceptance record & Records an executed check and its reusable scope, authenticated locally by a consumer, bound to an immutable release manifest, or signed by a designated auditor.\\
 \bottomrule
 \end{tabularx}
 \caption{Distinct objects for publication, selection, and mathematical admission.}
@@ -586,10 +594,11 @@ SHA-256 supplies the content hash. For an object kind labelled $d$, its identity
 Here $\Vert$ denotes byte concatenation, \texttt{0x00} is one zero byte,
 $\operatorname{hex}$ renders a digest
 as hexadecimal, and $\operatorname{tag}_{d}$ is the UTF-8 string
-\texttt{theorem-notary/}$d$\texttt{/v1}. Distinct domains for bundles and
-components prevent one kind of object from being reinterpreted as the other.
-A provider signs a separate credit body containing the component identity,
-provider role, declared name, public key and key fingerprint. The Ed25519
+\texttt{theorem-notary/}$d$\texttt{/v1}. Distinct domains for bundles (proof
+realizations) and declaration certificates (labelled \texttt{component} in the
+wire format) prevent one kind of object from being reinterpreted as the other.
+A provider signs a separate credit body containing the declaration-certificate
+identity, provider role, declared name, public key and key fingerprint. The Ed25519
 signature scheme signs that canonical body with the separate
 \texttt{theorem-notary/provider-credit/v1} tag and a zero-byte separator.
 The public key identifies the cryptographic supplier; a human-readable name
@@ -597,13 +606,15 @@ remains provider-declared.
 
 The interface fields are the declaration's full name, structural type
 expression and universe parameters. The pinned Lean expression representation
-retains referenced constants and binder information; the bundle fixes the
-definitions that give those constants meaning. Source and proof paths are
+retains referenced constants and binder information; the declaration core's
+bound bundle identity fixes the realization and environment that give those
+constants meaning. Source and proof paths are
 relative to the bundle, and each has an exact digest. The profile binds the
 compiled module data, including exported, server and private proof-data parts
-when present. The names distinguish compiler file categories, and every present part
-is included in the public component. Binding every part prevents
-an omitted part from supplying an unlisted dependency.
+when present. In Lean's module system, those compiler file categories separate
+exported interfaces, editor-server metadata, and module-private declarations and
+proofs; Glass Box publication hashes and ships every present category file
+publicly so an omitted part cannot supply an unlisted dependency.
 Compiled realizations are version-specific; profile migration requires an
 explicitly justified new realization.
 
@@ -800,14 +811,16 @@ declaration and proof archive, so later consumers can identify the supplied
 formal result and inspect its checking history.
 
 This case demonstrates how the cost of an upstream check can be shared with a
-downstream project. The adapter matched the restored files against the immutable
-archive manifest and relied on the kernel check recorded for that release.
-Lean checked the downstream alias against the original all-$N$ theorem, with
-the same three permitted foundational axioms. This handoff required zero fresh
-upstream replays. Restoring the archive required about 30 GiB of downloads.
-Thus the experiment demonstrates reuse of the completed proof check at
-Level~2 with the archived proof artifacts present. Import using only a signed
-attestation and a small interface would require a separate experiment.
+downstream project through prechecked-artifact handoff. The adapter matched the
+restored compiled artifacts against the immutable archive manifest and relied on
+the kernel check recorded in that release without a separate auditor signature. Lean still ran normal typechecking on the new
+downstream alias against the precompiled all-$N$ theorem under the same three
+permitted foundational axioms, while skipping fresh kernel replay across the
+30,638 upstream modules. Restoring the compressed archive required about 30 GiB
+of downloads, unpacking to 121 GiB. Thus the experiment demonstrates Level~2
+reuse with prechecked artifacts present. Import using a small statement
+interface and a portable signed attestation without transferring the archive
+remains a separate experiment.
 
 \section{Adversarial evaluation and cost}
 
@@ -939,9 +952,11 @@ separately from fresh consumer admission.
 In the small experiment, moving from fresh replay to reuse of the consumer's
 own check reduced admission time from 64.8 to 3.0 seconds. Both operations
 covered the same published input. The 0.005-second measurement covers content
-and provider credit alone (Level~1). The large archive case establishes that an
-upstream replay was avoided during an actual handoff. Its end-to-end speedup
-and the cost of consuming a portable auditor attestation were not measured.
+and provider credit alone (Level~1). The large archive case establishes that a
+fresh upstream kernel replay was avoided during an actual handoff by verifying
+prechecked artifacts against the release manifest. Its end-to-end speedup and
+the cost of consuming a portable auditor attestation over a small statement
+interface were not measured.
 Checked persistent environments, proof-closure
 deduplication, and declaration-level reuse are further opportunities to retain
 more completed work under the same binding and coverage requirements.
