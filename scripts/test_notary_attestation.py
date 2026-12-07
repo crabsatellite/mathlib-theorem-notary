@@ -1,4 +1,4 @@
-"""Tests and benchmarks for Level 2 portable auditor attestations."""
+"""Tests and benchmarks for portable small-interface auditor attestations."""
 
 from __future__ import annotations
 

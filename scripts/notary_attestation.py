@@ -1,4 +1,4 @@
-"""Level 2 portable auditor attestations with small Lean statement interfaces."""
+"""Portable auditor attestations with small Lean statement interfaces."""
 
 from __future__ import annotations
 
@@ -646,7 +646,7 @@ def sign_attestation(
     transitive_premises: list[dict] | None = None,
     signature_scheme: str = HYBRID_SCHEME,
 ) -> dict:
-    """Create and sign a Level 2 portable auditor attestation (`ed25519+ml-dsa-65` default)."""
+    """Create and sign a portable auditor attestation (`ed25519+ml-dsa-65` default)."""
     _validate_module_names(statement_modules)
     if (
         type(stub_module) is not str
@@ -759,7 +759,7 @@ def verify_attestation_envelope(
     ):
         raise NotaryError('Source bundle and replay digests must use sha256:<64 hex>')
     if core['kernel_replayed'] is not True:
-        raise NotaryError('Attestation missing Level 3 kernel replay flag')
+        raise NotaryError('Attestation missing full-archive kernel replay flag')
     if att['attestation_id'] != digest_core(core, 'attestation'):
         raise NotaryError('Attestation digest mismatch')
     _validate_module_names(core['statement_modules'])
@@ -1205,7 +1205,7 @@ def issue_attestation_receipt(
     attested_store: dict[str, tuple[dict, Path]] | None = None,
     require_pqc: bool = True,
 ) -> dict:
-    """Sign a local HMAC-SHA256 consumer receipt after a clean Level 2 admission."""
+    """Sign a local HMAC-SHA256 consumer receipt after a clean small-interface admission."""
     if not attestations:
         raise NotaryError('Attestation receipt requires at least one attestation')
     if not policy_axioms <= set(ALLOWED_STANDARD_AXIOMS):
