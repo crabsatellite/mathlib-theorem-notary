@@ -16,17 +16,17 @@ What breaks across independent project handoffs is **cross-project reuse cost**:
 Theorem Notary separates **check-once Level 3 kernel replay** from **reuse-fast Level 2 consumption**:
 - **Level 3 (`Verifier.lean`, strict replay `theorem-notary/lean-4.30-fresh/v1`)**: Independently replays closed `.olean` bundles with extensions disabled, binding exact source bytes, declarations, axioms, and dependencies.
 - **Level 2a (Local HMAC receipts)**: Re-admits unchanged local consumers against an earlier Level 3 run in **`2.982 s`** instead of **`64.751 s`** (`21.7x` speedup).
-- **Level 2b (`scripts/notary_attestation.py`, `theorem-notary/portable-attestation/v1`)**: Pairs an Ed25519 auditor signature with a small `.lean` statement interface (e.g., `2,972 B` `Erdos848/ProblemCore.lean` + `1,368 B` attestation = **`4,340 B`**, **`0 B` archive downloaded**). Downstream consumers compile newly elaborated corollaries with `lean --trust=0` (`65.938 s` cold with local prebuilt Mathlib, **`0.011 s`** warm HMAC reuse) while surfacing `NotaryPremise.<id>` explicitly in Lean's axiom ledger and keeping the Level 3 archive addressable for full audit.
+- **Level 2b (`scripts/notary_attestation.py`, `theorem-notary/portable-attestation/v1`)**: Pairs a hybrid post-quantum (`ed25519+ml-dsa-65`) auditor signature (`32 B` Ed25519 + `1,952 B` ML-DSA-65 public key, `64 B` + `3,309 B` signature via OpenSSL 3.5+ `libcrypto`, enforcing `require_pqc=True` against classical downgrade by default with opt-in `'ed25519'` fallback when `require_pqc=False`) with a small `.lean` statement interface (e.g., `2,972 B` `Erdos848/ProblemCore.lean` + `8,460 B` hybrid attestation = **`11,432 B`**, **`0 B` archive downloaded**). Downstream consumers compile newly elaborated corollaries with `lean --trust=0` (`122.478 s` cold with local prebuilt Mathlib, **`0.015 s`** warm HMAC reuse) while surfacing `NotaryPremise.<id>` explicitly in Lean's axiom ledger and keeping the Level 3 archive addressable for full audit.
 
 Optional `provider-credit/v1` metadata tracks cryptographic origin attribution (`mathematical_endorsement: false`) separately from mathematical validity, as formalized in [Notary/Composition.lean](Notary/Composition.lean).
 
 ## Quick Verification Commands
 
-Pin toolchain `leanprover/lean4:v4.30.0-rc2` (`elan`) and install Python cryptography (`Notary/requirements.txt`). Note: `test_notary_attestation.py` requires precompiled local `Mathlib` `.olean`s at base commit `54e71fa9173471d591658f5380c46aaf050bbaae` for the Erdős 848 downstream Mathlib check (`lake exe cache get` before checking out `notary/erdos848-v0` in a clean clone). Then run:
+Pin toolchain `leanprover/lean4:v4.30.0-rc2` (`elan`), install Python dependencies (`Notary/requirements.txt`), and ensure OpenSSL 3.5+ `libcrypto` is available for hybrid ML-DSA-65 signing/verification (discovered automatically from Git for Windows or overridden via `NOTARY_OPENSSL_LIBCRYPTO`). Note: `test_notary_attestation.py` requires precompiled local `Mathlib` `.olean`s at base commit `54e71fa9173471d591658f5380c46aaf050bbaae` for the Erdős 848 downstream Mathlib check (`lake exe cache get` before checking out `notary/erdos848-v0` in a clean clone). Then run:
 
 ```text
 python scripts/test_notary_profile.py      # 20 tests: Level 3 Verifier replay, Level 2a HMAC reuse, strict hostile fixtures
-python scripts/test_notary_attestation.py  # Level 2b small-interface benchmarks (3-project & Erdos 848) + 6 hostile tests
+python scripts/test_notary_attestation.py  # Level 2b hybrid PQC benchmarks (3-project & Erdos 848) + 9 recorded hostile checks
 python scripts/test_theorem_notary.py      # 16 tests: Ed25519 domain separation & immutable Erdos 848 archive adapter
 ```
 

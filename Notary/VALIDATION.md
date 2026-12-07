@@ -31,18 +31,18 @@ Verified via `python scripts/test_notary_profile.py` (20 tests spanning 15 `atta
 
 ## 2. Level 2b Portable Small-Interface Attestation (`theorem-notary/portable-attestation/v1`)
 
-Verified via `python scripts/test_notary_attestation.py` against pinned `leanprover/lean4:v4.30.0-rc2` (`Mathlib` commit `54e71fa9173471d591658f5380c46aaf050bbaae`; prebuilt local `Init` and `Mathlib` `.olean`s remain in the local TCB under `lean --trust=0`, and preventing elaboration-time side effects inside `interface_files` relies on Glass-Box inspection, auditor review, or OS sandboxing while `mathlib_commit` relies on consumer manifest pinning). All measurements recorded in [`attestation-result.json`](attestation-result.json).
+Verified via `python scripts/test_notary_attestation.py` against pinned `leanprover/lean4:v4.30.0-rc2` (`Mathlib` commit `54e71fa9173471d591658f5380c46aaf050bbaae`; OpenSSL 3.5+ `libcrypto` hybrid `ed25519+ml-dsa-65` signatures by default with `32 B` + `1,952 B` public keys, `64 B` + `3,309 B` signatures, and `require_pqc=True` anti-downgrade enforcement; prebuilt local `Init` and `Mathlib` `.olean`s remain in the local TCB under `lean --trust=0`, and preventing elaboration-time side effects inside `interface_files` relies on Glass-Box inspection, auditor review, or OS sandboxing while `mathlib_commit` relies on consumer manifest pinning). All measurements recorded in [`attestation-result.json`](attestation-result.json).
 
 ### Multi-Hop `Init` Chain & Erdős Problem 848 Measurements
 
 | Experiment | Metric / Scope | Measured Value |
 |---|---|---:|
-| `Trees -> RoundTrip` (cold) | Level 2b `lean --trust=0` + Lean axiom audit | 4.236 s |
-| `RoundTrip -> Payload` (cold / warm) | Level 2b `lean --trust=0` / local HMAC receipt | 4.598 s / 0.019 s |
+| `Trees -> RoundTrip` (cold) | Level 2b `lean --trust=0` + Lean axiom audit (`ed25519+ml-dsa-65`) | 6.676 s |
+| `RoundTrip -> Payload` (cold / warm) | Level 2b `lean --trust=0` / local HMAC receipt | 9.349 s / 0.034 s |
 | Erdős 848 full archive (avoided) | `30,638` `.olean`s (`32,249,316,999` B zip / `129,476,102,424` B unpacked) | **0 B downloaded** |
-| Erdős 848 portable package | `ProblemCore.lean` (`2,972` B) + signed attestation (`1,368` B) | **4,340 B** (`4.24 KiB`) |
-| Erdős 848 cold downstream admission | Compile `ProblemCore` + stub + Mathlib corollaries (`53.709 s`) + `audit_axioms.lean` (`12.220 s`); separate pre-admission `lake env` lookup `2.220 s` | 65.938 s |
-| Erdős 848 warm unchanged reuse | Local HMAC `attestation-receipt/v1` verification | 0.011 s |
+| Erdős 848 portable package | `ProblemCore.lean` (`2,972` B) + hybrid attestation (`8,460` B) | **11,432 B** (`11.16 KiB`) |
+| Erdős 848 cold downstream admission | Compile `ProblemCore` + stub + Mathlib corollaries (`97.095 s`) + `audit_axioms.lean` & `NotaryPremise` scan (`25.365 s`); separate pre-admission `lake env` lookup `4.884 s` | 122.478 s |
+| Erdős 848 warm unchanged reuse | Local HMAC `attestation-receipt/v1` verification | 0.015 s |
 | Erdős 848 audited axiom ledger | Both downstream corollaries (`erdos848_upper_card_bound`, `erdos848_N25_at_most_one`) | `[Classical.choice, NotaryPremise.erdos848_all_N, Quot.sound, propext]` |
 
 ### Portable-Attestation Hostile Checks
@@ -50,11 +50,16 @@ Verified via `python scripts/test_notary_attestation.py` against pinned `leanpro
 | Adversarial Manipulation | Decisive Check and Observed Rejection |
 |---|---|
 | Present `provider-credit/v1` envelope as auditor attestation | Schema / envelope check fails (`Unsupported attestation envelope fields`). |
-| Sign attestation with valid rogue Ed25519 key outside `trusted_auditors` | Key fingerprint trust check fails (`Untrusted auditor key fingerprint`). |
+| Sign attestation with valid rogue key outside `trusted_auditors` | Composite key fingerprint trust check fails (`Untrusted auditor key fingerprint`). |
 | Declare `Lean.ofReduceBool` in `allowed_axioms` | Policy subset check fails (`Attestation permits axioms outside consumer policy`). |
 | Modify `ProblemCore.lean` by appending a single comment | Strict SHA-256 inventory check fails (`Small interface SHA-256 inventory mismatch`). |
 | Remove upstream auditor root while consuming multi-hop `RoundTrip` attestation | Recursive transitive verification fails (`Untrusted auditor key fingerprint`). |
 | Inject custom `axiom sneak_sorry` directly inside small interface `.lean` | `audit_axioms.lean` fails (`Small interface declaration ... introduces forbidden axiom(s)`). |
+| Downgrade attestation to classical `'ed25519'` under `require_pqc=True` | Anti-downgrade guard fails (`Post-quantum hybrid signature required, got 'ed25519'`). |
+| Corrupt a single byte of the `ML-DSA-65` lattice signature | OpenSSL `EVP_DigestVerify` fails (`Invalid ML-DSA-65 signature`). |
+| Corrupt a single byte of the companion `Ed25519` signature | Ed25519 verification fails (`Invalid auditor Ed25519 signature`). |
+
+Additional adversarial regressions verified in `scripts/test_notary_attestation.py` exercise transitive `NotaryPremise` axiom forgery in non-stub downstream modules, `stdlib` (`Lean.Util.ForEachExpr`) shadowing rejection when `include_mathlib=True`, receipt tamper/drift/planted-artifact checks (`target_declarations`, `signature_schemes`, `built_oleans`, unexpected `objects/` files), transitive classical downgrade across `attested_store`, fail-closed `NOTARY_OPENSSL_LIBCRYPTO` overrides, and mismatched hybrid key self-tests.
 
 ## 3. Formal Composition Companion & Archive Adapter
 
