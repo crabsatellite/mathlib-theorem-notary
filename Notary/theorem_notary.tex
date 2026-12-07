@@ -170,9 +170,11 @@ or as a named, certificate-bound assumption recorded in the axiom summary (named
 non-foundational assumptions and unreplayed small-interface theorems are rejected
 by the strict profile, which requires the consumer to have replayed the theorem's
 proof at Level~3, either freshly or via its own local receipt); any derived publication discloses that reliance until full proof
-replay discharges it. The Lean prototype implements local receipt reuse and the
-archive-based prechecked-artifact handoff; portable auditor attestations with
-small statement interfaces are a proposed extension.
+replay discharges it. The core Lean reference implementation executes the strict
+profile, including local receipt reuse; the separate archive adapter implements
+an opt-in Level~2 prechecked-artifact handoff mode outside the strict profile's
+local-replay requirement. Portable auditor attestations with small statement
+interfaces are a proposed extension.
 
 \textbf{Level 3. Independently replay the complete proof.} A consumer that needs
 its own first-hand check obtains the proof data and its dependency closure and
@@ -356,7 +358,9 @@ availability affects delivery; registry approval supplies no proof premise.}
 Four levels of specification have distinct roles. The \emph{protocol} fixes
 these objects, control boundaries and acceptance obligations. A \emph{profile}
 chooses their exact encoding, proof language, checker procedure and permitted
-foundation. The \emph{reference implementation} executes one profile. A
+foundation. The core \emph{reference implementation} executes the strict profile
+for full admission, and the accompanying archive adapter provides a separate
+Level~2 manifest-verified prechecked-artifact mode. A
 \emph{deployment} supplies the trusted checker installation, protected local
 state and stable storage assumed by that execution. Changing a hash scheme
 or proof representation requires a declared profile with its own acceptance
@@ -693,7 +697,8 @@ sharing that secret.
 
 The admission operation returns \texttt{created} for fresh acceptance or
 \texttt{reused} for a matching local record, together with the bundle identity,
-replay count and record location. Inspection alone reports a content-and-credit
+the number of kernel replays executed during that admission call (one for fresh
+admission, zero on reuse), and the record location. Inspection alone reports a content-and-credit
 assurance label. The generated default Lake target invokes the build runner,
 which admits dependencies before producing a derived result. It revisits those
 dependencies even when reusing an unchanged derived publication. A failed
@@ -744,8 +749,9 @@ binary reader and kernel. The abstract composition theorem assumes the
 soundness and faithful binding of these local checks; it does not verify the
 runner, cryptographic libraries or binary reader. Resource control limits
 nested publication envelopes to 64 levels. Public conformance vectors pair specified inputs with expected encoding,
-identity and signature results. Python and Node.js produce the same committed
-bytes and verify the same signatures for those inputs.
+identity and signature results. Independent Python and Node.js wire-conformance
+checks produce the same committed bytes and verify the same signatures for those
+inputs.
 
 Source correspondence and deployment protection have their own controls.
 The publishing route compiles the supplied source, while the receiving checker
@@ -821,9 +827,12 @@ declaration and proof archive, so later consumers can identify the supplied
 formal result and inspect its checking history.
 
 This case demonstrates how the cost of an upstream check can be shared with a
-downstream project through prechecked-artifact handoff. The adapter matched the
-restored compiled artifacts against the immutable archive manifest and relied on
-the kernel check recorded in that release without a separate auditor signature. Lean still ran normal typechecking on the new
+downstream project through the archive adapter's opt-in Level~2
+prechecked-artifact handoff mode (outside the strict profile). The adapter
+matched the restored compiled artifacts against the immutable archive manifest
+and relied on the kernel-check metadata recorded in that consumer-selected
+release manifest, without a separate auditor signature or consumer-side
+upstream replay. Lean still ran normal typechecking on the new
 downstream alias against the precompiled all-$N$ theorem under the same three
 permitted foundational axioms, while skipping fresh kernel replay across the
 30,638 upstream modules. Restoring the compressed archive required about 30 GiB
@@ -942,7 +951,7 @@ Plain Lake warm build & 0.9\\
 Notary-consuming Lake warm build & 7.1\\
 \bottomrule
 \end{tabularx}
-\caption{Single observations from the small reuse experiment. The operations
+\caption{Single observations from the three-project small reuse experiment. The operations
 have different assurance scopes. An equal-assurance comparison of performance
 with ordinary cached imports remains a separate evaluation task.}
 \label{tab:cost}
@@ -959,7 +968,7 @@ available, and network downloads were outside the timed operations. Successful p
 were retained during the completed evaluation; their reuse is recorded
 separately from fresh consumer admission.
 
-In the small experiment, moving from fresh replay to reuse of the consumer's
+In the three-project small reuse experiment, moving from fresh replay to reuse of the consumer's
 own check reduced admission time from 64.8 to 3.0 seconds. Both operations
 covered the same published input. The 0.005-second measurement covers content
 and provider credit alone (Level~1). The large archive case establishes that a
