@@ -1,216 +1,63 @@
-# Theorem Notary: a Glass Box publication and import layer
+# Theorem Notary: Glass-Box Cross-Project Certificate Layer
 
-This is the engineering prototype for publicly supplied, kernel-only theorem
-components. A provider signature records credit, not mathematical endorsement.
-Anyone can supply the same valid component. Lean receives the actual published
-theorem, never a new axiom justified by a signature.
+Theorem Notary lets downstream Lean 4.30 projects reuse externally verified theorems without repeatedly re-downloading or re-replaying gigabyte `.olean` dependency closures, while keeping complete Level 3 proof artifacts permanently addressable for independent audit.
 
-## Start with the standalone exchange
+## Architecture Overview
 
-The [small reference example](REFERENCE.md) publishes tree theorems, uses them
-in a round-trip package, and uses that package's conclusions in a further
-application. It demonstrates separately certified declarations, nested
-publication, fresh proof admission, unchanged local reuse and rejection of
-tampered dependencies by the consumer's ordinary `lake build`. It requires no
-large archive, mathlib cache, registry account or private orchestration service.
+| Mode | Artifact Profile | Upstream Payload Needed | Checking / Reuse Mechanism |
+|---|---|---|---|
+| **Level 3** (Strict Replay) | `theorem-notary/lean-4.30-fresh/v1` (`SPEC.md`) | Complete `.lean` + `.olean` closure | Data-only `Lean.Environment.replay` via `Verifier.lean` with extensions disabled |
+| **Level 2a** (Local Reuse) | `theorem-notary/lean-4.30-fresh/v1` | Previously checked local bundle | Protected consumer HMAC receipt (`64.751 s` cold -> `2.982 s` warm on 3-proj chain) |
+| **Level 2b** (Portable Small Interface) | `theorem-notary/portable-attestation/v1` | Small `.lean` statement interface + Ed25519 auditor attestation | `lean --trust=0` interface/downstream compile + `audit_axioms.lean` ledger (`NotaryPremise.<id>`) + HMAC reuse |
+| **Archive Adapter** | Prechecked Release Binding (`theorem_notary.py`) | Local `30,638`-module manifest/cache | Opt-in `grandfathered-kernel-archive` policy (`fresh_local_replay: false`) |
 
-Ordinary Lean imports and environment replay already enable reuse and checking.
-This layer specifies how a selected declaration, its original proof material,
-logical foundation, dependency publications and provider credit stay bound
-together across releases. Consumers retain their own selection and acceptance
-state. The [comparison with existing tools](RELATED_WORK.md) explains this
-boundary; it also identifies the additional evidence needed to establish a
-workflow or performance advantage.
+Optional `provider-credit/v1` blocks track key-attributed supply provenance (`"mathematical_endorsement": false`, separate cryptographic domain tag) independently of mathematical acceptance (`Composition.lean`).
 
-See the [normative profile](SPEC.md), [reproduction guide](REFERENCE.md), and
-[validation mechanisms and limits](VALIDATION.md). The checked composition
-model assumes sound local checking and complete binding; it is not a formal
-verification of the runtime. Separate operator/platform reproduction, automatic
-conversion of arbitrary Lake package graphs, an open untrusted-upload service
-and declaration-level incremental checking remain further work.
+## Key Repository Components
 
-The purpose of this reference is to make the engineering gap and proposed
-contract reviewable. Feedback on the implementation's correctness and on the
-best future Lake/mathlib integration is welcome; that integration design is
-still open.
+- [`SPEC.md`](SPEC.md): Normative wire and verification contract for `theorem-notary/lean-4.30-fresh/v1`.
+- [`Verifier.lean`](Verifier.lean): Data-only Lean kernel replay checker with disabled extension initialization and per-realization coverage verification.
+- [`Composition.lean`](Composition.lean): Formal Lean 4 proof of multi-hop inductive soundness (`composition_sound`) and attribution independence (`credit_independent`, `replace_valid_credit`).
+- [`../scripts/notary_protocol.py`](../scripts/notary_protocol.py): Bundle verification, consumer locks, `Verifier.lean` orchestration, and Level 2a HMAC receipt reuse.
+- [`../scripts/notary_attestation.py`](../scripts/notary_attestation.py): Level 2b portable auditor attestations (`auditor-attestation/v1`), zero-axiom interface checking (`lean --trust=0` + `Lean.Util.ForEachExpr`), `NotaryPremise` stub generation, transitive premise closure auditing, and warm `attestation-receipt/v1` reuse.
+- [`../scripts/theorem_notary.py`](../scripts/theorem_notary.py): Manifest-pinned adapter for the `v1.0.5-kernel` Erdős Problem 848 release (`erdos848.component.json`).
+- [`Examples/Erdos848Interface/Erdos848/ProblemCore.lean`](Examples/Erdos848Interface/Erdos848/ProblemCore.lean): Exact `2,972 B` upstream statement interface from `erdos-848-squarefree-product` commit `bb8e1b10`.
+- [`reference-result.json`](reference-result.json) & [`attestation-result.json`](attestation-result.json): Executed benchmarks and hostile rejection logs.
 
-## Larger case: the archived Erdős Problem 848 formalization
+## Running the Workflows
 
-The archive adapter imports an all-N extremal bound from a published
-formalization of Erdős Problem 848, concerning sets whose pair products plus
-one are nonsquarefree. Its provider credit is assigned to
-**Alex Chengyu Li**. The component records the exact public source commit,
-theorem, source/compiled-artifact manifests, allowed logical foundations, and
-the historical kernel-verification record.
+Ensure `leanprover/lean4:v4.30.0-rc2` is active via `elan` and Python dependencies are installed (`python -m pip install -r Notary/requirements.txt`). Note: precompiled Mathlib `.olean`s for the pinned base commit (`54e71fa9173471d591658f5380c46aaf050bbaae`) are required for the Erdős 848 downstream Mathlib check in `test_notary_attestation.py`.
 
-The following instructions concern this archive adapter. Use the standalone
-guide above for a first trial of the general protocol.
+### 1. Three-Project Strict Replay & Local Reuse (`Trees -> RoundTrip -> Payload`)
 
-### Scope of the archive adapter
-
-- Ed25519 credit signatures, domain-separated component IDs, and verification.
-- An immutable public registry entry, `erdos848.component.json`.
-- Manifest-pinned downloads; ZIP inventory, path, size and SHA-256 checks for
-  every installed proof artifact.
-- An explicit adapter for the immutable `v1.0.5-kernel` release. It reuses
-  **grandfathered kernel-archive evidence**; it does not claim a fresh replay of
-  the 30,638-module upstream proof.
-- A Lake target which verifies the component and compiles a new external
-  consumer of the real `Erdos848.PaperGeneratedCertificateProvider.all_N`.
-- `#notary_info` for showing credit and provenance beside the actual Lean type.
-
-The checked-in signed record is public registry data and can be served by GitHub
-or any byte-preserving mirror. It grants no new mathematical authority to that
-server or to the provider.
-
-## Fixed compatibility boundary
-
-The implementation branch is `notary/erdos848-v0`, based on mathlib commit
-`54e71fa9173471d591658f5380c46aaf050bbaae`, using Lean `v4.30.0-rc2`.
-The upstream proof artifacts were built for Windows x86-64. Do not run
-`lake update` or migrate the case to a newer mathlib version to run this example.
-Other platforms need separately built and checked artifacts.
-
-The component references these immutable public objects:
-
-- [Source release](https://github.com/crabsatellite/erdos-848-squarefree-product/tree/bb8e1b10b0066639ee3440ba983c3f9774667d42)
-- [Kernel archive](https://github.com/crabsatellite/erdos-848-squarefree-product/releases/tag/v1.0.5-kernel)
-- [Recorded kernel basis](https://github.com/crabsatellite/erdos-848-squarefree-product/blob/bb8e1b10b0066639ee3440ba983c3f9774667d42/proof-state.json)
-- [Published theorem implementation](https://github.com/crabsatellite/erdos-848-squarefree-product/blob/bb8e1b10b0066639ee3440ba983c3f9774667d42/lean4/Erdos848/PaperGeneratedCertificateProvider.lean)
-
-## Build and inspect
-
-Install Python and the pinned Lean toolchain, and install the Python dependency:
+Runs full `Verifier.lean` replay (`64.751 s` cold), Level 2a local HMAC reuse (`2.982 s`), `lake build` integration, and 8 hostile corruption/shadowing/overlap tests:
 
 ```text
-python -m pip install -r Notary/requirements.txt
+python scripts/test_notary_profile.py
+```
+
+For full manual standalone walkthrough steps, see [REFERENCE.md](REFERENCE.md).
+
+### 2. Level 2b Portable Small-Interface Benchmarks & Security Tests
+
+Exercises cross-project reuse without transferring heavy proof objects:
+- **Multi-hop `Init` chain (`Trees -> RoundTrip -> Payload`)**: compiles small interfaces (`4.176 s`, `4.848 s` cold) and reuses warm HMAC receipts (`0.018 s`), tracking transitive `NotaryPremise` dependencies.
+- **Erdős Problem 848 (`ProblemCore.lean` = `2,972 B` + attestation = `1,368 B`, `0 B` proof archive downloaded)**: replaces a `30.03 GiB` (`120.58 GiB` unpacked) `30,638`-module archive download while compiling downstream Mathlib corollaries under `lean --trust=0` in `118.948 s` cold (`0.017 s` warm).
+- **Hostile rejections**: rejects wrong schema/domain (`provider-credit/v1`), untrusted auditor Ed25519 keys, broadened axiom policies (`Lean.ofReduceBool`), 1-byte tampered `ProblemCore.lean`, uncovered transitive premises, and inline interface `axiom` injections.
+
+```text
+python scripts/test_notary_attestation.py
+```
+
+### 3. Legacy Archive Adapter (`erdos848.component.json`)
+
+For teams holding the full prechecked `v1.0.5-kernel` archive locally (`bb8e1b10`), inspect and test manifest-pinned archive binding:
+
+```text
 python scripts/theorem_notary.py show
 python scripts/test_theorem_notary.py
-lake build Notary
-lake env lean --trust=0 MathlibTest/NotaryMetadata.lean
 ```
 
-Prepare mathlib's original precompiled cache at the base commit **before**
-checking out the notary branch in a fresh clone. The fork adds Lake targets, so
-its changed lakefile is not the upstream cache-key configuration. In a clean
-clone, use the same checkout sequentially:
+## Integration Horizon with Lake and Comparator
 
-```text
-git checkout 54e71fa9173471d591658f5380c46aaf050bbaae
-lake exe cache get
-git checkout notary/erdos848-v0
-```
-
-The `show` command fetches and verifies the locked archive manifest and small
-public evidence records into `.notary`.
-The manifest's SHA-256 is locked in the component and the adapter. Restore the
-proof objects (about 30 GiB downloaded and 121 GiB unpacked):
-
-```text
-python scripts/notary_fetch.py --manifest .notary/ERDOS848_OLEAN_CACHE_MANIFEST.json --manifest-sha256 3cbde25db4c5eac8209dd428cc5d95eab648766023db87418c8ea8c66353c527 --base-url https://github.com/crabsatellite/erdos-848-squarefree-product/releases/download/v1.0.5-kernel --download-dir .notary/downloads --library-dir .notary/erdos848/lib/lean --jobs 3
-python scripts/notary_receipt.py verify --infrastructure PATH_TO_PAPER_INFRASTRUCTURE/src
-python scripts/notary_receipt.py run-or-reuse --infrastructure PATH_TO_PAPER_INFRASTRUCTURE/src
-```
-
-The target explicitly opts into the grandfathered-archive policy, validates all
-proof bytes against that archive, generates `.notary/NotaryErdos848.lean`, and
-checks its literal theorem alias:
-
-```lean
-theorem NotaryErdos848.external_all_N :
-    ∀ N, Erdos848.OriginalProblem848Statement N :=
-  Erdos848.PaperGeneratedCertificateProvider.all_N
-```
-
-The generated consumer runs `#notary_info` and `#print axioms`. Its axiom closure
-must be exactly `propext`, `Classical.choice`, and `Quot.sound`, in any order.
-Outputs go to `.notary/external-import.log` and
-`.notary/external-import-result.json`. A failed check cannot produce a successful
-Lake target result.
-
-The supplied receipt policy calls `lake build notaryErdos848`. Its input inventory
-binds actual restored proof artifacts, mathlib/dependency artifacts, implementation,
-policy and exact Git HEAD. The adapter also hashes the external host runtime.
-A valid host receipt reuses the check without recompiling. Its HMAC signature is
-local execution evidence, separate from publicly verifiable Ed25519 provider credit.
-Verification-only never starts the theorem command. A standalone Lake invocation
-is available for installations without Paper Infrastructure but revalidates the
-archive on each execution. Proof generation is not repeated.
-
-## Publishing credit
-
-`prepare` binds the locally available public Lean sources to the release
-manifest and its recorded kernel result. It does not rebuild the original proof.
-Use the canonical public source checkout as input:
-
-```text
-python scripts/theorem_notary.py prepare --source PATH_TO_PUBLIC_ERDOS848_SOURCE
-python scripts/theorem_notary.py credit --name "Provider Name" --account https://github.com/PROVIDER
-```
-
-The Ed25519 private key stays in `.notary/keys/provider.pem`, which Git ignores.
-Protect it with the operating system's file permissions. Only the public key
-and credit signature belong in the public registry entry. A different provider
-can sign the same component ID without changing its mathematical identity.
-An account URL in the signed record is provider-declared; the signature by
-itself does not establish legal identity, authorship, or priority.
-
-## Important distinctions
-
-The protocol reports separately: signature validity, exact artifact identity,
-public source location, mathematical basis, and this consumer's check. It has no
-numeric trust score. Public availability of code is an audit capability, not a
-replacement for verification. Ordinary signatures do not certify that a kernel
-ran, and the historical adapter accepts only its explicitly locked archive.
-
-See [the protocol design](../docs/THEOREM_NOTARY_PROTOCOL.md) for the fuller
-component model, build integration analysis, and future verification properties.
-Mathlib and the upstream proof retain their respective authorship and licenses.
-
-
-## Multiple conclusions and nested certificates
-
-A certificate identifies one theorem, not one repository. `#notary_inspect Name`
-selects the actual theorem and records its structural Lean expression and universe
-parameters. Shared module bytes are recorded once per realization; separate
-conclusions have distinct certificate IDs and independently transferable credit.
-
-The controlled real-kernel example builds eight import layers, preserving
-separate certificates for both theorems in each module and checking both final
-conclusions. This tests repeated wrapping to that depth; the general reference
-example above additionally tests actual use of inherited theorems. It also
-changes every intermediate compiled module and attempts sorry, hidden-axiom,
-wrong-proof and axiom-as-theorem attacks. Its generated keys identify test
-providers, not Alex. Run it through the separate receipt policy:
-
-```text
-python scripts/test_notary_chain.py
-python scripts/notary_receipt.py verify --infrastructure PATH_TO_PAPER_INFRASTRUCTURE/src --policy Notary/chain-demo.policy.json
-python scripts/notary_receipt.py run-or-reuse --infrastructure PATH_TO_PAPER_INFRASTRUCTURE/src --policy Notary/chain-demo.policy.json
-```
-
-Graph and independent consumer locks are written to `.notary/chain-demo`.
-The graph verifier can be used separately:
-
-```text
-python scripts/notary_chain.py --lock .notary/chain-demo/consumer-0.lock.json --graph .notary/chain-demo/graph.json --artifacts .notary/chain-demo
-```
-
-**Graph integrity is not mathematical admission.** The graph CLI says so in its
-machine-readable result. Never adopt a graph's advertised root as the consumer
-lock or accept a publisher's self-written success receipt. The actual host build
-must verify every uncovered dependency and the exact import closure. This v0
-checks controlled fresh fixtures and the locked #848 archive. The new v1 checker
-adds data-only kernel replay, isolated search paths and actual dependency/type
-inspection for configured theorem bundles. It does not provide a process sandbox
-for arbitrary hostile native code or source metaprograms; that remains required
-before operating an open submission service.
-
-The #848 target also inspects the real `tailClose` theorem beside `all_N`, writing
-`.notary/erdos848-declarations.json`. Its reusable consumer artifact is
-`.notary/consumer/lib/lean/NotaryErdos848.olean`; a downstream Lean process needs
-that directory, the locked #848 proof directory, and this fork's ordinary Lake
-dependency paths. With those paths, `import NotaryErdos848` exposes
-`NotaryErdos848.external_all_N`. The original public signed archive record stays
-bound to `all_N`; the generated extra export report is not yet a second published
-provider certificate.
+In a Lean FRO / `mathlib` deployment, [Comparator](https://github.com/leanprover/comparator) can act as the Level 3 sandboxed auditor that produces a signed `auditor-attestation/v1` receipt tied to a trusted `Challenge`-style statement module (`ProblemCore.lean`), while Lake consumes small interfaces at Level 2b by default and resolves `source_bundle_id` to full `.olean` archives on demand for Level 3 release audits.

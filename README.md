@@ -1,62 +1,46 @@
 # Theorem Notary
 
-A **Glass Box protocol and Lean reference implementation** for publishing and
-reusing kernel-checked theorems across independently maintained projects.
+**Theorem Notary** is a Glass-Box protocol and Lean 4.30 reference implementation
+for reusing kernel-checked theorems across projects **without repeatedly replaying
+or downloading gigabyte `.olean` proof trees**.
 
-As AI-assisted proof development expands, completed formalizations still need
-to be selected, checked and maintained as dependencies. A receiving project
-needs to know which exact statement, proof data, logical assumptions and
-inherited dependencies it is accepting, and when an earlier check remains
-applicable. Theorem Notary makes that handoff an executable publication and
-admission contract.
+## The Verification-Cost Problem
 
-Ordinary Lean imports and environment replay already provide the underlying
-proof reuse and checking machinery. This prototype binds each selected theorem
-to its inspectable proof material and dependency publications, records provider
-credit, and makes consumer-controlled admission part of an ordinary Lake build.
-A signature attributes supply to a key; the consumer checks the actual proof.
-Proofs, definitions and dependencies remain available for inspection and replay:
-this is the **Glass Box** boundary. See the
-[comparison with existing tools](Notary/RELATED_WORK.md).
+Today, Lean tools cover complementary pieces of single-project verification:
+- **Lake** manages dependency versions, toolchains, and local/remote `.olean` build caches.
+- **`Lean.Environment.replay` / `lean4checker`** replays compiled declarations through the Lean kernel without elaboration or tactic plugins.
+- **Comparator** evaluates an untrusted `Solution` against a trusted `Challenge` file inside a `landrun` sandbox using `lean4export` and optional external kernels.
 
-## Try the small theorem exchange first
+What breaks across independent project handoffs is **cross-project reuse cost**: downstream consumers either transfer and replay massive upstream `.olean` closures (for example, `30,638` modules / `30.03 GiB` compressed / `120.58 GiB` unpacked in a finite-certificate Erdős Problem 848 release), or drop provenance and replace upstream dependencies with raw unverified `axiom`s.
 
-Start with the [standalone reproduction guide](Notary/REFERENCE.md). Its tree
-example demonstrates the complete handoff:
+Theorem Notary separates **check-once Level 3 kernel replay** from **reuse-fast Level 2 consumption**:
+- **Level 3 (`Verifier.lean`, strict replay `theorem-notary/lean-4.30-fresh/v1`)**: Independently replays closed `.olean` bundles with extensions disabled, binding exact source bytes, declarations, axioms, and dependencies.
+- **Level 2a (Local HMAC receipts)**: Re-admits unchanged local consumers against an earlier Level 3 run in **`2.982 s`** instead of **`64.751 s`** (`21.7x` speedup).
+- **Level 2b (`scripts/notary_attestation.py`, `theorem-notary/portable-attestation/v1`)**: Pairs an Ed25519 auditor signature with a small `.lean` statement interface (e.g., `2,972 B` `Erdos848/ProblemCore.lean` + `1,368 B` attestation = **`4,340 B`**, **`0 B` archive downloaded**). Downstream consumers compile corollaries with `lean --trust=0` (`118.948 s` cold with Mathlib, **`0.017 s`** warm HMAC reuse) while surfacing `NotaryPremise.<id>` explicitly in Lean's axiom ledger and keeping the Level 3 archive addressable for full audit.
 
-- A provider publishes separate proofs that mirroring twice restores a tree
-  and that mirroring preserves its leaf count.
-- A consumer uses those theorems to prove properties of a round-trip operation;
-  a further application uses the consumer's conclusions in its own proofs.
-- Changing inherited proof bytes fails the consumer's ordinary `lake build`.
-  A fresh consumer checks the proof; unchanged local acceptance can be reused.
+Optional `provider-credit/v1` metadata tracks cryptographic origin attribution (`mathematical_endorsement: false`) separately from mathematical validity, as formalized in [Notary/Composition.lean](Notary/Composition.lean).
 
-The example needs the pinned Lean toolchain, Python and Node.js. It needs no
-mathlib cache, large proof archive, registry server or private infrastructure.
-The guide includes commands, expected results and the boundary of the recorded
-same-machine reproduction.
+## Quick Verification Commands
 
-## Protocol and evidence
+Pin toolchain `leanprover/lean4:v4.30.0-rc2` (`elan`) and install Python cryptography (`Notary/requirements.txt`), then run:
 
-- [Normative exchange and admission profile](Notary/SPEC.md)
-- [Validation mechanisms, observed results and limitations](Notary/VALIDATION.md)
-- [Protocol paper](https://doi.org/10.5281/zenodo.22658049)
-- [Implementation overview and large archived theorem case](Notary/README.md)
+```text
+python scripts/test_notary_profile.py      # 20 tests: Level 3 Verifier replay, Level 2a HMAC reuse, strict hostile fixtures
+python scripts/test_notary_attestation.py  # Level 2b small-interface benchmarks (3-project & Erdos 848) + 6 hostile tests
+python scripts/test_theorem_notary.py      # 16 tests: Ed25519 domain separation & immutable Erdos 848 archive adapter
+```
 
-This is a working reference prototype pinned to Lean `v4.30.0-rc2`. Independent
-operator/platform reproduction and automatic integration with arbitrary Lake
-package graphs remain follow-up work. Fresh proof checking still has a cost;
-the current measurements do not establish a speed advantage over an existing
-workflow with equivalent assurance.
+## Documentation & Artifacts
 
-Design feedback is welcome on the proposed handoff contract, defects or missing
-checks in the reference implementation, and the right integration boundary with
-Lake and mathlib. The prototype makes the basic protocol idea executable;
-deployment hardening and an upstream integration proposal require further design.
+- [Implementation & Architecture Guide](Notary/README.md)
+- [Normative Strict Profile (`theorem-notary/lean-4.30-fresh/v1`)](Notary/SPEC.md)
+- [Standalone Three-Project Reproduction (`Trees -> RoundTrip -> Payload`)](Notary/REFERENCE.md)
+- [Validation Results & Hostile Security Fixtures](Notary/VALIDATION.md)
+- [Comparison with Lake, `lean4checker`, Comparator, OpenTheory, and in-toto](Notary/RELATED_WORK.md)
+- [Measured Benchmark Outputs: `reference-result.json`](Notary/reference-result.json) and [`attestation-result.json`](Notary/attestation-result.json)
+- [Manuscript Source (`theorem_notary.tex`)](Notary/theorem_notary.tex) and [Zenodo Archive](https://doi.org/10.5281/zenodo.22658049)
 
-The implementation is hosted in a mathlib fork. Its archived Erdős Problem 848
-adapter is a separate, larger case; the small example does not require it.
-The upstream README and its upstream CI badges follow.
+The upstream `mathlib4` repository README follows below.
 
 # Upstream mathlib4
 

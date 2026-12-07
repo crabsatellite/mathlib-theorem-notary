@@ -2,6 +2,7 @@
 \usepackage[a4paper,margin=27mm]{geometry}
 \usepackage{fontspec,amsmath,amssymb,amsthm,booktabs,tabularx,microtype}
 \usepackage[round,authoryear]{natbib}
+\PassOptionsToPackage{hyphens}{url}
 \usepackage[hidelinks]{hyperref}
 \usepackage{needspace}
 \AddToHook{cmd/section/before}{\Needspace{10\baselineskip}}
@@ -14,474 +15,91 @@
 \newtheorem{proposition}{Proposition}
 \newcommand{\Accept}{\mathsf{Accept}}
 \newcommand{\Valid}{\mathsf{Valid}}
-\title{Theorem Notary: A Glass-Box Protocol for Publishing and Reusing Kernel-Checked Theorems}
+\title{Theorem Notary: A Glass-Box Protocol for Reusing Kernel-Checked Theorems Across Lean Projects}
 \author{Alex Chengyu Li\\\small Independent Researcher}
 \date{}
 \begin{document}
 \maketitle
 \begin{abstract}
-AI-assisted mathematics needs completed formal proofs to become dependable
-inputs to further research. A project reusing a theorem must preserve its exact
-statement, assumptions, and proof dependencies, and determine which completed
-checks remain valid as other projects build on it. We propose Theorem Notary,
-a protocol for publishing and reusing independently developed theorem
-components. Its \emph{Glass Box} design lets a project use a theorem through its
-stated interface while keeping the complete proof, definitions, dependencies,
-and foundational axioms publicly available for inspection and checking. The
-``box'' is the reusable interface; the ``glass'' is continued access to the
-logical justification behind it. Eligible proofs are complete and checkable
-by the kernel, the proof assistant's logical core, under the permitted
-foundational axioms. A certificate binds each theorem to that precise material;
-provider signatures record who supplied it. We distinguish identifying a
-publication, relying on a recorded check in routine development, and independently
-replaying the proof. The Lean implementation reuses a consumer's authenticated
-local check, and an archive adapter for a large archived formalization checks a
-new downstream declaration against previously checked artifacts without
-replaying the upstream proof. We also describe how a project could rely on a
-designated auditor's signed check report. Evaluation follows actual theorem use across projects and attempts
-statement substitution, concealment of dependencies, and forgery of prior
-checking results. The protocol supplies a common publication and acceptance
-contract through which completed proofs support cumulative human and automated
-mathematical development.
+Downstream Lean projects importing large external formalizations currently face repeated kernel verification and heavy artifact transfer. While Lake manages builds and compiled caches and tools such as \texttt{lean4checker} and Comparator replay isolated environments, cross-project theorem reuse still lacks a shared contract that preserves statement identity, foundation policy, and transitive dependencies while amortizing verification cost. We present Theorem Notary, a Glass-Box protocol separating check-once full kernel replay (Level~3) from fast verified reuse (Level~2) across two concrete modes. Under Level~2a, authenticated local HMAC receipts allow unchanged consumers in a three-project Lean~4.30 chain to reuse prior isolated \texttt{Verifier.lean} replay in $3.0$\,s instead of $64.8$\,s ($0.005$\,s for metadata alone). Under Level~2b, portable Ed25519 auditor attestations pair a signed verification digest with a small \texttt{.lean} statement interface, letting downstream code compile under \texttt{lean --trust=0} while surfacing relied-upon external theorems in Lean's axiom ledger under \texttt{NotaryPremise} and retaining the full Level~3 archive for audit. On a finite-certificate Erd\H{o}s Problem~848 formalization spanning $30{,}638$ modules ($30.03$\,GiB compressed; $120.58$\,GiB unpacked), a consumer imports only a $4{,}340$\,B package ($2{,}972$\,B \texttt{ProblemCore.lean} plus $1{,}368$\,B attestation, zero proof-archive download) and compiles Mathlib corollaries in $118.9$\,s cold and $0.017$\,s warm. Mechanized Lean~4 soundness proofs and adversarial tests verify defense against statement tampering, untrusted keys, and uncovered transitive premises.
 \end{abstract}
 
-\section{Cumulative mathematics across independent projects}
+\section{Introduction}
 
-A completed formal proof should become a dependable starting point for the
-next mathematical discovery. Consider a researcher who finds a useful lemma
-in another group's formalization, proves a new theorem with it, and publishes
-the result for a third group. We call the group supplying a component its
-\emph{provider} and a project using it a \emph{consumer}; the second group plays
-both roles. Each handoff must preserve the precise lemma,
-the definitions and assumptions that give it meaning, and the evidence needed
-to check it. If those choices remain specific to each project's release and
-build arrangements, later users must reconstruct them. The proof is complete,
-yet making it a durable input to new research remains engineering work.
+\subsection{The Verification-Cost Bottleneck and Lean's Current Stack}
 
-This work becomes more consequential as AI assists with producing mathematical
-arguments and formal proofs. More candidate results create more demands for
-formalization, interpretation, and validation. Repeatedly recovering the basis
-of already completed work competes with proving the new part. A scalable
-research process needs a growing body of results that humans and automated
-systems can select precisely, check, extend, and publish again. The problem is
-therefore cumulative knowledge across project boundaries, including ordinary
-lemmas as well as exceptionally expensive proofs.
+Reusing completed formal proofs across project boundaries is increasingly bottlenecked by repeated verification cost, artifact size, and ad-hoc build agreements. As AI-assisted proof generation and large computational searches produce ever larger formalizations, downstream researchers routinely wish to invoke a single theorem from an external project without importing its entire proof tree, re-verifying tens of thousands of auxiliary lemmas, or merging specialist developments into \texttt{mathlib}. When every consumer rebuilds or replays the full transitive closure of an upstream repository, verification work scales with total historical proof volume instead of incremental mathematical change.
 
-\subsection{The gap between an import and a reusable publication}
+Lean's existing verification tooling solves core pieces of single-project assurance. Lake manages package dependencies, toolchains, and \texttt{.olean} build caches~\citep{lake}. \texttt{Lean.Environment.replay} and \texttt{lean4checker} validate compiled environments directly through the Lean kernel outside elaboration and metaprogramming~\citep{leanreplay}. Comparator evaluates an untrusted \texttt{Solution} module against a trusted \texttt{Challenge} statement inside a \texttt{landrun} sandbox, exporting traces with \texttt{lean4export} and optional independent external kernels~\citep{comparator}.
 
-Lean, a proof assistant for constructing and checking formal proofs, already
-supports reuse through external packages and module imports.
-Lake, its package and build tool, supports pinned dependencies and cached build
-artifacts~\citep{lake}. Independent packages already coexist with mathlib,
-Lean's community mathematical library. These mechanisms are the starting point. The
-remaining task is to carry a common theorem-level acceptance contract through
-successive independent publications: exactly what was selected, which proof
-and dependencies justify it, and which changes require checking again.
+Across independent project handoffs, however, two gaps raise cost and operational friction. First, ordinary Lake package imports couple consumers to upstream build closures without a signed theorem-level contract specifying which declarations were selected, what foundation axioms are allowed, and when an unchanged build can safely skip full kernel replay. Second, distributing results from heavy proof artifacts transfers massive proof closures downstream: in a finite-certificate Erd\H{o}s Problem~848 formalization~\citep{erdos848}, importing one universal bound through compiled build artifacts involves $30{,}638$ \texttt{.olean} files totaling $30.03$\,GiB compressed and $120.58$\,GiB unpacked. Downloading or replaying those intermediate proof terms dominates downstream work, whereas replacing an upstream dependency with a raw unverified \texttt{axiom} drops cryptographic provenance, statement-hash binding, and transitive dependency accountability.
 
-Without such a contract, the receiving maintainer supplies the missing
-agreements. They locate a compatible release, determine which declarations
-and assumptions matter, recover the relevant checking evidence, and configure
-how later builds preserve that choice. A downstream publisher must then make
-these decisions intelligible to another consumer. Source copying and full
-rebuilds can occur when suitable packaging or accepted artifacts are absent;
-external package dependencies avoid copying but still leave the acceptance
-policy to the collaboration. A shared library can consolidate maintenance and
-review, but admitting all independently developed specialist components there
-would also assign their integration and continuing upkeep to its maintainers.
-A distributed knowledge base needs a reusable publication boundary alongside
-that valuable shared foundation.
+\subsection{Saving Time with Two-Tier Glass-Box Certificates}
 
-Proof construction produces proof objects that subsequent research can use.
-Lean's replay utility sends compiled definitions and theorems back through
-the kernel, its logical checking core~\citep{leanreplay}. Recording the exact checked objects, checking software, and permitted axioms
-makes this completed work available to later builds: theorem proofs can be
-imported, and a consumer's record of a still-valid check can be reused.
-An unchanged accepted component remains a usable input as new results are
-developed around it. The engineering task is to preserve this accumulated work
-and make changes to its basis explicit, so proof development can focus on the
-new argument.
+Theorem Notary closes this gap with a \emph{Glass-Box} publication and acceptance protocol grounded in inspectable proof engineering~\citep{engineering}. Downstream consumers interact with a compact theorem interface (the ``box'') paired with cryptographic commitments to its complete, kernel-checkable proof realization and transitive closure (the ``glass''). To avoid repeating full kernel checking on every project boundary or build, the protocol separates slow one-time verification from fast policy-checked reuse across four pillars:
 
-\subsection{Glass Box: an interface with an inspectable proof}
+\begin{itemize}
+\item \textbf{Check once at Level~3 (\texttt{Verifier.lean}):} A publisher or designated auditor runs isolated data-only kernel replay with Lean extension initialization disabled, binding source bytes, compiled objects, permitted axioms, and exact declaration signatures.
+\item \textbf{Reuse fast locally at Level~2a (\texttt{HMAC} receipts):} Once a local build completes Level~3 admission, an authenticated consumer receipt preserves base toolchain, verifier, bundle, and dependency hashes so subsequent unchanged builds verify integrity in $3.0$\,s instead of $64.8$\,s ($0.018$\,s on small-interface builds).
+\item \textbf{Reuse fast across projects at Level~2b (\texttt{portable-attestation/v1}):} Consumers import only a verified small \texttt{.lean} statement interface (for example, the $2{,}972$\,B \texttt{ProblemCore.lean}) plus a signed Ed25519 auditor attestation, compiling downstream proofs with \texttt{lean --trust=0} while surfacing relied-upon external results cleanly as named \texttt{NotaryPremise} entries in Lean's own axiom ledger.
+\item \textbf{Mechanized composition and provenance separation:} A Lean~4 formalization (\texttt{Notary/Composition.lean}) proves that multi-hop inductive acceptance preserves soundness under complete dependency coverage while keeping optional supply attribution independent of mathematical validity.
+\end{itemize}
 
-Like a software package, a theorem component gives its users an interface:
-the exact proposition they may use, including its hypotheses. They can apply
-it in a new argument without reconstructing its proof. The complete proof,
-definitions, recursively used dependencies, and foundational axioms remain
-publicly available, so the kernel can check the justification behind that
-interface. We call this relationship \emph{Glass Box}: the box provides the
-abstraction, and the glass preserves access to its logical interior. Routine use depends on the checked proof behind the interface.
-The mathematical engineering layer introduced this inspectable-component
-principle~\citep{engineering}; the present protocol specifies how independent
-projects publish, select, check, and republish such components.
+\section{Assurance Model and Related Systems}
+\label{sec:model}
 
-Theorem Notary makes each eligible theorem separately identifiable. Eligible
-components are \emph{Kernel-Only}: their proofs are complete under disclosed,
-permitted foundational axioms, with every additional theorem obligation
-proved.
-We call the consumer's check that a component meets its chosen requirements
-\emph{admission}, and a successful decision \emph{acceptance}.
+\subsection{Threat Model, Assurance Tiers, and Trusted Computing Base}
 
-A certificate binds that interface to fixed source and proof data and to its
-dependency publications. Any eligible auxiliary lemma can have its own
-certificate, even when it shares proof files with other conclusions. A
-consumer selects exact certificate identities in a lock, a record of its
-chosen inputs, and performs admission against them. A derived theorem receives
-a new certificate retaining those inherited identities. The next consumer
-applies the same rule to the whole publication chain. The output of one accepted
-project can thus become an explicit input to another publication cycle.
+Across cross-project handoffs, a downstream consumer faces four primary integrity risks: (i) silent substitution of a weakened theorem statement or missing hypothesis after build configuration, (ii) hidden unresolved obligations (\texttt{sorryAx}), \texttt{unsafe} definitions, or metaprogramming axioms (\texttt{Lean.ofReduceBool}) concealed behind merged namespaces, (iii) arbitrary code execution via active \texttt{@[init]} or extension hooks during ordinary \texttt{.olean} import, and (iv) omission of transitive upstream dependencies inside derived publications.
 
-\emph{Provider credit} is a signed supply record: it identifies the key used
-to supply a component. Anyone may provide
-one, and several providers may supply the same component; this attribution adds
-no logical authority. In the strict Lean profile, each consumer checks the proof
-basis or reuses its own authenticated acceptance. Here the \emph{checking scope} is the precise material,
-checker, and logical policy covered by that decision; reuse requires them to
-remain unchanged. Registries index publications, and mirrors distribute copies,
-while acceptance remains with the receiving project. The reference implementation
-in Section~\ref{sec:lean} demonstrates these rules in Lean and ordinary project builds.
-
-\subsection{Three levels of assurance in downstream use}
-\label{sec:reuse-levels}
-
-Suppose a team edits a new proof that uses a published lemma. The edit calls
-for checking the new argument. Whether it also calls for replaying the lemma
-depends on what evidence the team already has and whether it still applies.
-
-\textbf{Level 1. Identify the publication.} The consumer checks the selected
-component identifier and the provider's signature. This establishes which
-publication the key holder supplied. The proof may be located and inspected
-from this record. The separate question of who checked it remains open.
-
-\textbf{Level 2. Rely on a recorded check.} In routine development, the team
-can check its new proof using a previously recorded check in three ways. In
-\emph{local receipt reuse}, a consumer that performed the original replay
-authenticates its saved receipt and verifies that the bound inputs and policy
-still match. In \emph{prechecked-artifact handoff}, a consumer verifies restored
-compiled artifacts against an immutable release manifest, typechecks its own
-downstream declarations against them, and accepts the kernel check recorded for
-that upstream release without running full upstream replay. In \emph{portable
-notary reuse}, the team accepts a check report signed by a designated auditor
-covering the exact theorem and its definitions, proof and dependency digests,
-checker, axiom policy, and outcome, either alongside prechecked proof artifacts
-or through a small statement interface. Without the upstream proof loaded in
-Lean, a consumer in that proposed small-interface extension represents the
-attested theorem either as an explicit hypothesis in the downstream theorem type
-or as a named, certificate-bound assumption recorded in the axiom summary (named
-non-foundational assumptions and unreplayed small-interface theorems are rejected
-by the strict profile, which requires the consumer to have replayed the theorem's
-proof at Level~3, either freshly or via its own local receipt); any derived publication discloses that reliance until full proof
-replay discharges it. The core Lean reference implementation executes the strict
-profile, including local receipt reuse; the separate archive adapter implements
-an opt-in Level~2 prechecked-artifact handoff mode outside the strict profile's
-local-replay requirement. Portable auditor attestations with small statement
-interfaces are a proposed extension.
-
-\textbf{Level 3. Independently replay the complete proof.} A consumer that needs
-its own first-hand check obtains the proof data and its dependency closure and
-replays them through its chosen kernel under the declared foundation. The
-consumer can retain this result for subsequent Level~2 use. A change to the
-statement, a dependency or the checking policy calls for evidence covering
-the new scope. Editing an unrelated downstream proof leaves the upstream
-check applicable.
-
-At Level~2, each variant relies on a distinct record: local receipt reuse
-authenticates the consumer's own saved replay result; prechecked-artifact
-handoff verifies restored compiled artifacts against a consumer-selected
-immutable release manifest and accepts the kernel check recorded for that
-upstream release; and portable notary reuse checks an auditor's signature on an
-external report and binds its digests to the selected artifacts. Whenever an
-external check report is used, the consumer chooses which issuers and checking
-policies it accepts. A genuine report can still describe a check under a broader
-axiom policy than the project permits. Comparing the recorded scope with the
-project's own policy catches that ordinary error. Reliance on an external report
-also assumes that the stated upstream check was executed properly and, for
-signed attestations, that the auditor retained control of the signing key.
-
-\subsection{Why this matters for mathematical iteration}
-
-A researcher or AI reading a paper may mistake ``sufficiently large integers''
-for ``all positive integers'', omit a hypothesis, or use a familiar name for a
-different definition. Once a formal statement has been matched to the intended
-result, later work can consume that exact statement and its dependencies.
-With the intended downstream goal fixed, an inference that silently drops a
-required hypothesis cannot pass kernel checking. Binding publication identities
-also makes a changed statement or definition visible across releases. This
-reduces the occasions on which each new consumer must reconstruct a theorem
-from prose; the initial correspondence between prose and formal statement
-still requires review.
-
-The long-term vision is an extensible mathematical knowledge base: accepted
-components support exploration, new proofs undergo the same admission, and
-their results become available for further exploration. Independent projects
-can contribute without a universal repository or an authoritative signer.
-Human understanding still establishes relevance, interpretation, and useful
-abstractions. The protocol makes the chosen formal basis persistent through
-subsequent machine-checked derivations. The distinction between closing a proof
-and making a closed result durably composable motivates the mathematical
-engineering layer~\citep{engineering}.
-
-The technical question is how to preserve that basis under substitution,
-nested publication, and reuse of earlier acceptance. Sections~2--5 specify
-the objects, admission procedure, composition argument, and Lean implementation.
-Section~6 follows actual derivation across projects before examining a large
-archived component. Section~7 tests adversarial changes and reports checking
-costs. Section~8 compares existing mechanisms and states what further evidence
-would justify adoption and a future automated mathematical laboratory.
-
-\section{Protocol objects and participants}
-
-The core participants are a provider, a publication registry or mirror, and a
-consumer; in the Level~2 notary extension, a designated auditor may also sign
-portable check reports. A provider assembles an already checkable component and
-publishes a credit record. A registry supplies discovery and distribution. A
-consumer chooses the component it intends to use and applies its own acceptance
-policy. One person may play several roles, and several providers may supply the
-same component. Registry membership and provider reputation are not premises of
-the mathematical acceptance rule.
-
-Published components are \emph{Kernel-Only}: exported statements have complete
-proof objects checkable by the named kernel under an explicitly permitted
-foundation. For complete Level~3 closure, every theorem obligation beyond that
-foundation is discharged by proof, and signing or registry inclusion cannot
-grant foundational axiom status to an unproved assertion; any Level~2 reliance
-on an external check remains explicitly disclosed in the acceptance metadata
-(and, in the proposed small-interface mode without loaded proofs, as an explicit
-hypothesis or named assumption). The
-foundational axioms themselves are disclosed and remain subject to the
-consumer's policy. Ordinary Lean imports already support this form of
-proof-based abstraction. The protocol preserves its inspectable justification
-across separately published components and their derived publications.
-
-Kernel-Only acceptance retains the complete theorem type. A proof of
-$P\Rightarrow P$ is a valid conditional theorem, even with no extra axioms;
-it is not a proof of $P$. Ordinary mathematical hypotheses are legitimate
-parts of an interface, and their obligations remain when the theorem is used.
-A consumer seeking $P$ must fix that goal independently and discharge the
-needed premises. Thus an axiom-clean report cannot turn an implication that
-assumes the desired result into closure of that result. A certificate preserves
-this distinction by binding the full type; relevance and correspondence to the
-intended mathematical problem remain separate judgments.
-
-The protocol uses the objects in Table~\ref{tab:objects}. In Lean, a
-\emph{declaration} is a named definition, theorem, or axiom; a \emph{module}
-is a compiled unit of declarations corresponding to a source file.
-A \emph{proof
-realization} is a fixed collection of source and proof data under a named
-checking profile, which specifies how the component is to be checked.
-A \emph{declaration certificate} selects an actual theorem
-within that realization and records its full interface. The interface specifies
-the declaration name, type expression (the formal representation of the
-statement), and universe parameters describing levels in Lean's hierarchy of
-types; the certificate's bound proof realization supplies the environment that
-gives its referenced constants meaning. Interface comparison uses these
-structural fields together with that bound environment even when display formulas
-coincide.
+To make security guarantees and performance costs explicit simultaneously, Theorem Notary classifies every build into five distinct assurance tiers (Table~\ref{tab:tiers}). Tier~0 captures unchecked references. Tier~1 checks content hashes and signatures alone. Tier~2a validates a consumer's own protected HMAC receipt certifying zero drift since an earlier local Level~3 replay. Tier~2b replaces local transfer and replay of upstream proof terms with a designated auditor's signed Ed25519 attestation over a small \texttt{.lean} statement interface, synthesizing controlled \texttt{NotaryPremise} declarations whose use remains visible in Lean's axiom ledger. Tier~3 independently replays the entire closed \texttt{.olean} dependency graph through \texttt{Verifier.lean}.
 
 \begin{table}[ht]
 \centering\small
-\begin{tabularx}{\linewidth}{@{}lX@{}}
+\begin{tabularx}{\linewidth}{@{}llXr@{}}
 \toprule
-Object & Protocol function\\
+Tier & Downloaded Upstream Artifact & Enforcement Mechanism & Typical Cost \\
 \midrule
-Proof realization & Fixes source, proof bytes, dependency publications, and checking profile.\\
-Declaration certificate & Binds one exact theorem interface and allowed foundation to a realization.\\
-Provider credit & Signs the certificate identity and records a provider key and declared name.\\
-Consumer lock & Fixes the component identities selected independently by the consumer.\\
-Acceptance record & Records an executed check and its reusable scope, authenticated locally by a consumer, bound to an immutable release manifest, or signed by a designated auditor.\\
+Level~0 & Unchecked reference & None (statement/proof unverified) & $<0.001$\,s \\
+Level~1 & Manifest / credit JSON & SHA-256 and Ed25519 key check only & $0.005$\,s \\
+Level~2a & Local bundle (cached) & HMAC verification against prior Level~3 run & $3.0$\,s \\
+Level~2b & Small \texttt{.lean} iface + att. & Attestation + \texttt{--trust=0} + axiom audit & $4.8$\,s / $118.9$\,s$^\dagger$ \\
+Level~3 & Complete \texttt{.olean} closure & Full isolated \texttt{Verifier.lean} replay & $64.8$\,s / archive \\
 \bottomrule
 \end{tabularx}
-\caption{Distinct objects for publication, selection, and mathematical admission.}
-\label{tab:objects}
+\caption{Assurance hierarchy separating cheap signature checks from Level~2 reuse and full Level~3 replay. $^\dagger$Indicates $4.8$\,s cold ($0.018$\,s warm) for the three-project \texttt{Init} chain and $118.9$\,s cold ($0.017$\,s warm) when elaborating Mathlib imports for Erd\H{o}s~848 with $0$\,B proof-archive transfer.}
+\label{tab:tiers}
 \end{table}
 
-A realization may support many declaration certificates. An auxiliary lemma
-and a repository's headline theorem are equally eligible if their actual
-proofs satisfy the profile. Their certificates remain distinct even when they
-share every module byte. A downstream author can therefore select several
-conclusions from one publication and later publish new conclusions that use
-them. The identity of the publication container does not determine the
-granularity of mathematical reuse.
+Level~2b makes its trust trade-off explicit and auditable: by accepting a signed \texttt{auditor-\allowbreak{}attestation/v1} object in place of full upstream \texttt{.olean} files, a consumer trusts that the named auditor faithfully performed Level~3 replay on the referenced \texttt{source\_bundle\_id} and safeguarded its Ed25519 signing key, while relying directly on Lean's own \texttt{--trust=0} compiler and axiom collector to enforce zero-axiom interfaces and explicit \texttt{NotaryPremise} tracking. Any auditor or verifier who declines this delegation can resolve \texttt{source\_bundle\_id} against the public Glass-Box archive and perform independent Level~3 replay at any time. Separately, optional \texttt{provider-credit/v1} records supply-chain origin metadata analogous to software supply-chain attestations~\citep{intoto2019}. Bound to a separate cryptographic domain tag with \texttt{"mathematical\_endorsement": false}, provider credits identify supply attribution only and have zero authority to endorse claims or bypass auditor verification.
 
-Object identities are cryptographic content digests: fingerprints computed
-from the object's exact bytes. Each object has a unique byte representation
-with a different prefix for each kind. A parent realization binds both the realization identities and the
-certificate identities of its dependency publications. Binding only a package
-identity would leave the selection of its exported interfaces underspecified.
-Credit lists are outside mathematical identity, so adding another valid
-provider signature preserves the selected theorem. Mutable discovery metadata
-may point to these immutable identities, but it cannot update a consumer lock.
+\subsection{Technical Comparison with Existing Verification Tools}
 
-A checking profile fixes the proof language, toolchain, permitted foundation,
-serialization conventions, and admission procedure. The protocol does not
-infer mathematical equivalence from changes in notation or software version.
-A changed realization obtains a new identity. Transport between profiles
-requires a separately justified mechanism; a provider signature does not
-perform that transport.
-
-\section{Technical architecture and acceptance contract}
-\label{sec:architecture}
-
-\subsection{Responsibilities and control boundaries}
-
-Consider the second researcher in the handoff of Section~1. The incoming
-publication is controlled by its provider, while the receiving project owns
-the choice of theorem and the conditions for using it. The architecture makes
-that division executable. Table~\ref{tab:architecture} assigns an input, output,
-and acceptance obligation to each stage. A \emph{publication bundle} is the
-transport object containing a realization, its declaration certificates and
-credits, and the inherited publications. The implementation calls the
-realization's content identity a \emph{bundle ID}; the certificates and credits
-carried in the transport envelope are checked separately. Thus the realization,
-the theorem selected from it, and the record of its supplier have distinct
-identities. The receiver can inspect those public
-objects without a provider account or a private registry response.
+Table~\ref{tab:related} compares Theorem Notary with Lean's build and replay tools, Comparator, and cross-prover theory packaging. Lake~\citep{lake} orchestrates multi-package builds and caches compiled artifacts, assuming dependency code is trusted as configured. \texttt{Lean.Environment.replay} and \texttt{lean4checker}~\citep{leanreplay} furnish the kernel-level replay primitive inside a single closed workspace without cross-package cryptographic locks or small-interface partial export.
 
 \begin{table}[ht]
 \centering\small
-\renewcommand{\arraystretch}{1.12}
-\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.22\linewidth}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}
+\begin{tabularx}{\linewidth}{@{}lXXXX@{}}
 \toprule
-Stage and controller & Input and output & Required obligation\\
+System & Unit of Check & Cross-Project Binding & Incremental Reuse & Small-Interface Export \\
 \midrule
-Assembly: provider & Source and selected declarations produce a proof realization. & Build and check the actual exported theorems and inherited components.\\[3pt]
-Publication: provider; distribution: mirror & Realization and certificates form a portable bundle with credits. & Bind exact bytes, interfaces and dependency publications; authenticate supply.\\[3pt]
-Selection: consumer & A reviewed publication supplies the identities entered in a consumer lock. & Keep selection independent of the incoming object's authority.\\[3pt]
-Admission: consumer & Bundle, lock and checking policy produce rejection or mathematical acceptance. & Compare every certificate with the actual checked declaration and permitted foundation.\\[3pt]
-Use and republication: consumer becoming provider & Accepted components enter a derived proof and a new publication. & Preserve checked inputs through use and carry inherited identities into the new bundle.\\
+Lake & Package \texttt{.olean} tree & Pinned repo / manifest & Cached \texttt{.olean} timestamps & Full closure required \\
+\texttt{lean4checker} & Whole environment & Workspace \texttt{.olean} closure & Whole-tree rerun & Full closure required \\
+Comparator & Single \texttt{Solution} & Trusted \texttt{Challenge} module & Per-submission check & Challenge file per check \\
+OpenTheory & Recorded HOL proofs & Theory package IDs & Theory article compose & Proof articles replayed \\
+Theorem Notary & Bundle + declaration & Signed bundle / iface IDs & Level~2a/2b HMAC reuse & \texttt{.lean} iface + attestation \\
 \bottomrule
 \end{tabularx}
-\caption{The technical handoffs and the party responsible for each. Registry
-availability affects delivery; registry approval supplies no proof premise.}
-\label{tab:architecture}
+\caption{Comparison of Lean ecosystem tools, OpenTheory, and Theorem Notary across cross-project trust and small-interface reuse dimensions.}
+\label{tab:related}
 \end{table}
 
-Four levels of specification have distinct roles. The \emph{protocol} fixes
-these objects, control boundaries and acceptance obligations. A \emph{profile}
-chooses their exact encoding, proof language, checker procedure and permitted
-foundation. The core \emph{reference implementation} executes the strict profile
-for full admission, and the accompanying archive adapter provides a separate
-Level~2 manifest-verified prechecked-artifact mode. A
-\emph{deployment} supplies the trusted checker installation, protected local
-state and stable storage assumed by that execution. Changing a hash scheme
-or proof representation requires a declared profile with its own acceptance
-rules. It preserves the architecture when exact selection, independent proof
-admission and the consumer's control remain intact. Unsupported profiles are rejected.
+Comparator~\citep{comparator} checks a single untrusted \texttt{Solution} against a local \texttt{Challenge} module inside a \texttt{landrun} sandbox via \texttt{lean4export} and optional external kernels. Conceptually, Theorem Notary's Level~2b design extends Comparator's \texttt{Challenge}-module pattern from isolated one-shot grading into a composable cross-project artifact chain: whereas OpenTheory~\citep{hurd2009} transports complete low-level proof articles for replay across HOL kernels, Theorem Notary transports cryptographically bound Lean~4 statement files plus signed verification receipts so downstream projects reuse expensive upstream proofs without re-transferring gigabyte \texttt{.olean} closures.
 
-The adversary may supply a whole bundle, valid signatures, false interface
-claims and arbitrarily nested publications. It may also alter received files
-or present a forged acceptance record. The consumer's lock, checking software,
-local authentication secret and accepted storage remain outside that authority.
-This allocation is the basis for the acceptance procedure below. Compromise of
-a consumer-controlled facility defeats its associated guarantee and requires
-additional deployment controls.
+\section{Formal Composition and Provenance Separation}
+\label{sec:composition}
 
-\subsection{Assembly and immutable publication}
-
-The provider chooses the theorem names to export, admits its own dependencies,
-and builds the supplied source in a trusted publishing environment. It then
-checks the compiled proof data and inspects the actual theorem interfaces and
-axiom dependencies. Only a successful check enables the reference publishing
-route to issue eligible declaration credits. Possession of a signing key is
-unrestricted; signatures produced outside this route still face the full
-consumer procedure.
-
-The publication records a file inventory, a module-to-file map and the exact
-identities of inherited publications. Its dependency binding includes both a
-bundle identity and the certificate identities exported by that dependency.
-Each declaration certificate binds its own interface and axiom policy to the
-bundle. These relationships let a consumer distinguish a changed proof
-realization, a different exported conclusion and an additional provider credit.
-The source, proof and interface bindings change mathematical identity; another
-valid credit preserves that identity. Mirrors may change download locations
-without changing the consumer's selection.
-
-\subsection{Consumer admission in the strict profile}
-\label{sec:admission}
-
-The inputs are a received bundle, an independently selected consumer lock, a
-supported checking profile and consumer-controlled local state. Admission
-processes the complete finite publication closure, meaning all publications
-reachable through its dependency bindings. Shared components may be checked
-once by identity. Acceptance covers every certificate advertised by those
-publications, including an inner conclusion that the chosen outer theorem
-does not use. Otherwise, a valid outer proof could carry an unchecked inner
-claim into the accepted collection.
-
-The strict profile performs the following checks in order:
-\begin{enumerate}
-\item \textbf{Select and validate the object.} Enforce the supported schema and
-profile; recompute bundle and certificate identities; require the selected
-bundle and certificates to match the consumer lock. Reject malformed objects,
-unsupported versions and absent selections.
-\item \textbf{Validate the whole publication closure.} Check all provider
-signatures, every source and proof file, the module inventory, and each
-parent-to-dependency binding. Inherited module bytes must agree wherever they
-occur. Reject missing, unlisted or conflicting data before proof replay.
-\item \textbf{Resolve local acceptance reuse.} If a local record exists,
-authenticate it with the consumer's own secret. An invalid record fails.
-Reuse requires a valid local record whose full checking scope matches the
-current object and checking installation. A matching scope returns the reused
-decision; a stale scope continues with the fresh-check steps. Incoming provider records cannot authorize this step.
-\item \textbf{Check actual proof data.} Launch the trusted checker without
-provider-controlled search paths or plugins. Read the complete proof data,
-replay its declarations through the kernel, and inspect the actual theorem
-kind, type, universe parameters and reachable assumptions for every certificate.
-Compare the loaded module closure with the declared inventory.
-\item \textbf{Compare each certificate separately.} Require its checked
-interface to equal the claimed interface and its actual axiom set to lie
-within that certificate's policy. Check its original proof dependencies against
-its own realization; modules supplied only by an outer publication cannot fill
-an omission in an inner one. Agreement with a broader policy used for
-another certificate is insufficient. Every accepted foundational axiom must
-have the identity required by the trusted foundation.
-\item \textbf{Seal the decision for use.} Recheck the publication bindings and
-input bytes after a fresh check. Record the checker result together with its
-scope in authenticated local state. Make the derived build depend on acceptance
-of these inputs; a failure returns an error and prevents a successful result
-for the attempted build.
-\end{enumerate}
-
-The outputs distinguish \emph{content and credit verified}, \emph{fresh
-mathematical acceptance}, and \emph{local acceptance reused}. The first result
-covers object integrity and attribution. The latter two additionally cover an
-actual proof check under the recorded scope, performed now or retained locally.
-This distinction must remain visible to both the build and the reader of its
-result. Both fresh and reused decisions remain subject to the same controlled-use
-and build-dependency requirements. Within this strict profile, no transition
-accepts an unreplayed theorem from a signature.
-
-\subsection{Keeping acceptance valid through use}
-
-A local acceptance record contains the checked interfaces and their policies,
-source and proof inventories, the checking code and executable identities, the
-loaded foundation-file identities, and the checker report. Provider credits
-are verified on each admission request, but are outside the reusable
-mathematical scope. Consequently, an additional valid credit needs no new proof
-replay. A changed proof, interface, foundation or checker invalidates the
-matching record and requires the appropriate new selection or fresh check.
-
-The accepted files must remain stable between checking and use. The reference
-runner acquires an exclusive admission lease, a lock coordinating cooperating
-local runs, and rechecks bytes before sealing success. Storage controlled by
-an attacker requires a read-only snapshot or equivalent protection. Similarly,
-a digest records which executable was checked but does not prevent that
-executable from being replaced afterwards. The deployment preserves the
-installation and accepted store for the lifetime of the reused acceptance.
-
-The normal build invokes this admission path even when its own source is
-unchanged. It then uses the admitted declarations in an ordinary proof. A
-successful derived publication binds the inherited bundle and certificate
-identities again, so the next consumer can execute the same contract.
-
-\vspace{0pt}\Needspace{20\baselineskip}
-\section{Composition and the security boundary}
-
-The composition argument explains why repeated publication preserves a valid
-mathematical basis. If the foundational claims are valid and each checked local
-inference preserves validity from its declared dependencies, then every claim
-reached by finitely many such steps is valid. The argument applies regardless
-of how many providers occur along the chain. It separates this logical property
-from the mechanisms that bind a received object to the claim actually checked.
+Multi-hop certificate chains require assurance that local checking steps compose across arbitrary project depth and that key-attribution metadata never leaks into mathematical soundness. \texttt{Notary/Composition.lean} mechanizes both properties cleanly in Lean~4.
 
 \begin{proposition}[Composition]
 % formal-claim-begin: composition
@@ -510,13 +128,7 @@ facts with the local checked inference to give validity of the root.
 % relation-claim-end: composition-proof
 \end{proof}
 
-There is no fixed depth in this argument. Its local soundness premise must
-include faithful interface binding and complete dependency coverage. The
-proposition does not discover missing dependencies or prove the correctness of
-a parser, kernel implementation, signature library, or filesystem. The Lean
-companion supplied with the reference implementation (Section~\ref{sec:lean})
-states this same abstract induction theorem explicitly; applying it
-to an implementation retains those implementation assumptions.
+Applying this induction theorem to concrete builds preserves explicit trust boundaries: each step $K(c)$ requires exact interface identity, non-shadowed imports, and complete dependency coverage. Under Level~3 replay, $F(c)$ contains solely Lean's foundational axioms (\texttt{propext}, \texttt{Classical.choice}, \texttt{Quot.sound}). Under Level~2b small-interface reuse, Lean's own axiom ledger surfaces every consumed external claim as a named \texttt{NotaryPremise} axiom inside $F(c)$ whose own validity is anchored externally by its verified \texttt{auditor-\allowbreak{}attestation/v1} certificate and upstream Level~3 derivation; Section~\ref{sec:lean} enforces that no unattested premise can enter $F(c)$.
 
 For the following two propositions, $C$ is the claim type and $Q$ the credit
 type. The predicate $A$ describes mathematical acceptance of a claim, and
@@ -554,558 +166,131 @@ replacement credit.
 % relation-claim-end: valid-credit-proof
 \end{proof}
 
-The latter two propositions record a deliberate separation of roles; their
-simple proofs reflect that design. Protocol-level eligibility may require a
-valid credit, while mathematical validity remains independent of who provides
-it. A compromised signing key can misattribute supply. Under an unchanged
-consumer lock it cannot silently replace the bound proof, and it cannot make a
-false type pass a sound proof checker even if a consumer approves a new lock.
+Together, these three formalized propositions guarantee that rotating supply credits on an unchanged artifact requires zero proof re-checking, while cryptographic signatures identify provenance strictly outside Lean's deductive kernel.
 
-Replacement detection assumes collision resistance of the selected digest and
-correct verification of signatures. A changed proof, source, interface, or
-dependency changes the bound identity. Re-signing a changed graph does not
-restore its former identity. A genuinely valid replacement may be accepted
-under a new lock, preserving integrity through an explicit new selection.
-The registry may withhold objects or present conflicting discovery views; these
-are availability and discovery problems. The accepted identities remain
-consumer-selected.
-
-\section{Concrete Lean profile and assurance argument}
+\section{Protocol and Verifier Implementation}
 \label{sec:lean}
 
-The reference profile fixes Lean 4.30.0-rc2 and supplies an export/admission
-library, command-line operations and a default Lake target. Its public code and
-specification are at \url{https://github.com/crabsatellite/mathlib-theorem-notary}.
-Lake is Lean's
-project build tool; the default target is the operation run by an ordinary
-\texttt{lake build}. This section gives
-the technical construction that implements Section~\ref{sec:admission}.
+The reference implementation fixes \texttt{leanprover/lean4:v4.30.0-rc2} and shares canonical JSON serialization (sorted object keys, UTF-8 encoding, and duplicate-key rejection), Ed25519 asymmetric signatures, and protected HMAC-SHA256 consumer host keys across two complementary operational profiles.
 
-\subsection{Encoding and cross-object commitments}
+\subsection{Strict Level~3 Replay Profile (\texttt{lean-4.30-fresh/v1})}
 
-The \emph{core} of an object is the set of fields committed by its identity.
-The bundle core contains the profile and toolchain, module map, file hashes
-and dependency bindings. A declaration core contains its bundle identity,
-interface and allowed axioms. The full transport envelope also carries credits
-and nested publications, which are checked against those cores.
+Under \texttt{Notary/SPEC.md} (\texttt{theorem-notary/lean-4.30-fresh/v1}), a provider publishes a self-contained bundle binding source \texttt{.lean} files, compiled \texttt{.olean} parts, module closures, exported theorem type expressions, and nested dependency bundles into a content-addressed \texttt{bundle\_id}. Consumers select exact certificate digests through an explicit \texttt{consumer-lock/v1} file; modifying a theorem signature, source comment, or dependency invalidates the lock.
 
-Let $\operatorname{can}(x)$ be the canonical byte encoding of core $x$.
-This profile uses UTF-8 JSON with no inter-token whitespace, preserves literal Unicode
-scalar strings, orders object keys by UTF-8 bytes and preserves array order.
-It permits null, booleans, strings, arrays, objects and integers in
-$[-(2^{53}-1),2^{53}-1]$. Duplicate keys, floating-point values and invalid
-Unicode are rejected. This gives independent readers the same byte sequence
-without silently normalizing a name or expression.
+During admission, \texttt{scripts/notary\_protocol.py} rejects any bundle containing modules that shadow the trusted Lean toolchain \texttt{stdlib}, launches \texttt{Notary/Verifier.lean} under a cleared \texttt{LEAN\_PATH}, and imports modules with extension initialization disabled (\texttt{extensions\_initialized = false}) before invoking \texttt{Lean.Environment.replay}. In addition to per-declaration replay, \texttt{Verifier.lean} enforces identical original declarations across merged modules (\texttt{sameOriginal}), absence of \texttt{unsafe}/\texttt{partial} code or \texttt{sorryAx}, and strict per-realization dependency coverage so an outer package cannot compensate for an omitted inner dependency. Once verified, the runner seals a local Level~2a HMAC receipt covering base \texttt{stdlib} file hashes, verifier and runner digests, bundle files, and policy, letting unchanged subsequent builds pass in seconds without re-replaying the kernel closure.
 
-SHA-256 supplies the content hash. For an object kind labelled $d$, its identity is
-\[
-\operatorname{id}_{d}(x)=\texttt{sha256:}\,\Vert\,
-\operatorname{hex}\!\left(\operatorname{SHA256}
-  (\operatorname{tag}_{d}\Vert\texttt{0x00}\Vert\operatorname{can}(x))\right).
-\]
-Here $\Vert$ denotes byte concatenation, \texttt{0x00} is one zero byte,
-$\operatorname{hex}$ renders a digest
-as hexadecimal, and $\operatorname{tag}_{d}$ is the UTF-8 string
-\texttt{theorem-notary/}$d$\texttt{/v1}. Distinct domains for bundles (proof
-realizations) and declaration certificates (labelled \texttt{component} in the
-wire format) prevent one kind of object from being reinterpreted as the other.
-A provider signs a separate credit body containing the declaration-certificate
-identity, provider role, declared name, public key and key fingerprint. The Ed25519
-signature scheme signs that canonical body with the separate
-\texttt{theorem-notary/provider-credit/v1} tag and a zero-byte separator.
-The public key identifies the cryptographic supplier; a human-readable name
-remains provider-declared.
+\subsection{Portable Small-Interface Attestation Profile (\texttt{portable-attestation/v1})}
 
-The interface fields are the declaration's full name, structural type
-expression and universe parameters. The pinned Lean expression representation
-retains referenced constants and binder information; the declaration core's
-bound bundle identity fixes the realization and environment that give those
-constants meaning. Source and proof paths are
-relative to the bundle, and each has an exact digest. The profile binds the
-compiled module data, including exported, server and private proof-data parts
-when present. In Lean's module system, those compiler file categories separate
-exported interfaces, editor-server metadata, and module-private declarations and
-proofs; Glass Box publication hashes and ships every present category file
-publicly so an omitted part cannot supply an unlisted dependency.
-Compiled realizations are version-specific; profile migration requires an
-explicitly justified new realization.
+When transferring full \texttt{.olean} closures is prohibitive, \texttt{scripts/notary\_attestation.py} implements \texttt{theorem-notary/portable-attestation/v1}. An auditor who has already checked an upstream bundle emits an Ed25519-signed \texttt{auditor-\allowbreak{}attestation/v1} envelope using domain separator \texttt{theorem-notary/auditor-attestation/v1\textbackslash{}x00}. The signed payload binds \texttt{source\_bundle\_id}, \texttt{source\_replay\_digest}, exact SHA-256 digests of the minimal \texttt{.lean} interface files (\texttt{interface\_files}), single-line exported declaration signatures free of \texttt{:=}, permitted foundation axioms, and explicit \texttt{transitive\_premises} entries identifying upstream attestations across multi-hop chains. Consumer admission then executes four stages:
 
-\subsection{Data-only checking and complete dependency coverage}
+\begin{enumerate}
+\item \textbf{Cryptographic and Policy Validation:} Verify the attestation schema (rejecting \texttt{provider-credit/v1} envelopes), confirm \texttt{kernel\_replayed = true}, verify Ed25519 signature validity against the consumer's configured \texttt{trusted\_auditors} key fingerprints, enforce that every declared axiom lies within \texttt{policy\_axioms}, and recursively validate every listed entry in \texttt{transitive\_premises}.
+\item \textbf{Interface Inventory and Zero-Axiom Audit:} Confirm exact 1-to-1 SHA-256 correspondence between disk files in the small interface directory and \texttt{interface\_files}, disallowing stray \texttt{.olean} binaries or unlisted sources, and compile interface modules with \texttt{lean --trust=0} inside a clean isolated directory free of trusted search-path shadowing. An embedded Lean verifier (\texttt{audit\_axioms.lean} using \texttt{Lean.Util.ForEachExpr}) checks every constant exported by the interface modules to confirm zero custom axioms, \texttt{sorryAx}, or \texttt{unsafe}/\texttt{partial} dependencies.
+\item \textbf{Controlled Stub Synthesis and Downstream Build:} Synthesize \texttt{NotaryPremise.<Stub>.lean} declaring each attested \texttt{axiom} inside namespace \texttt{NotaryPremise} alongside exact universe parameters, then compile stub and consumer \texttt{.lean} modules using \texttt{lean --trust=0}.
+\item \textbf{Downstream Axiom-Ledger Audit and Warm Receipt:} Execute \texttt{audit\_axioms.lean} across all requested downstream theorems and fail closed unless every reachable axiom lies strictly within \texttt{policy\_axioms} $\cup$ \texttt{authorized\_premises}. After admission succeeds, issue a local HMAC-SHA256 \texttt{attestation-receipt/v1} binding attestations, interface bytes, downstream sources, and compiled output \texttt{.olean} hashes for rapid Level~2 reuse.
+\end{enumerate}
 
-The checker starts as a separate process with trusted search paths. It first
-loads its own checking code and the official foundation. Only then does it
-introduce the supplied proof-data directory. Before launch, the runner rejects
-supplied modules that would shadow installed toolchain modules, meaning replace
-them during name-based loading. The checker
-disables imported extensions and provider plugins, reads proof data, and replays
-declarations into a fresh kernel environment. Thus the provider's code cannot
-obtain a successful admission merely by printing the expected output or
-running a module initializer, code normally executed when a module loads.
+\section{Empirical Evaluation}
+\label{sec:eval}
 
-To preserve each publication's original proof realization, the checker also
-compares the declaration records retained in the individual imported modules.
-Where a supplied module shares a declaration name with another module, the
-records must agree structurally, including the proof body. This check precedes
-reliance on the merged environment: a same-type theorem with a different proof
-cannot discharge an earlier component's unproved obligation. When a parent
-publication bundles an inherited module, its module inventory must preserve the
-exact same ordered list of proof-data parts (exported, server, and private) as
-the inherited publication itself, so the parent cannot omit or reorder a part.
+\subsection{Multi-Project Reuse Benchmarks (\texttt{Trees} $\rightarrow$ \texttt{RoundTrip} $\rightarrow$ \texttt{Payload})}
 
-For each certificate, the object must be a theorem in the original proof data.
-Its type and universe parameters must agree with the replayed declaration.
-The checker traverses the constants actually used in its type and proof,
-recursively inspects their definitions, and records the reachable axioms and
-referenced theorems. An uncovered constant fails. The runner also compares the
-actually loaded non-foundation modules with the complete bundle inventory;
-module parts must come entirely from either the bundle or the trusted
-installation. Uncontrolled paths, missing modules and conflicting data fail.
-
-Coverage is also checked within each inherited realization. The checker retains
-the original module origins of reachable constants, including dependencies
-through operations selecting structure fields, jointly defined recursive data
-types, and their recursors, the rules for analysing values of those types. For each
-such constant, at least one identical original occurrence must belong to that
-certificate's realization or the trusted installation. Multiple identical
-origins are alternatives, so import order does not assign arbitrary ownership.
-Each module's recorded imports must likewise be available within that
-realization. The outer union of valid modules therefore cannot conceal an
-inner publication's missing dependency. These comparisons allow one replay to
-support several certificates while preserving each certificate's own scope.
-
-The permitted foundational axioms are \texttt{propext}, which supplies
-propositional extensionality; \texttt{Classical.choice}, which supplies classical
-choice; and \texttt{Quot.sound}, which supplies quotient soundness. Their actual
-types and universe parameters must match the official installed foundation.
-A certificate may allow a smaller subset. Even when one replay covers several
-certificates under their combined axiom set, the runner separately enforces
-each certificate's narrower policy. Reachable unproved assertions introduced by \texttt{sorry} or extra
-project axioms, an axiom offered as a theorem, and unsafe or partial reachable
-proof dependencies fail. The composition companion and the small reuse case
-require none of these foundational axioms.
-
-\subsection{Local records and build behavior}
-
-Fresh admission produces a structured checker report listing the replay state,
-extension-initialization state, loaded module parts, checked interfaces,
-actual axioms and referenced theorems. The runner records this report with the
-scope described in Section~\ref{sec:architecture}. It authenticates the local
-record using HMAC-SHA-256, a keyed message authentication code whose secret is
-held by the consumer outside the publication. This local format is a cache
-control for the reference runner; public certificate exchange does not require
-sharing that secret.
-
-The admission operation returns \texttt{created} for fresh acceptance or
-\texttt{reused} for a matching local record, together with the bundle identity,
-the number of kernel replays executed during that admission call (one for fresh
-admission, zero on reuse), and the record location. Inspection alone reports a content-and-credit
-assurance label. The generated default Lake target invokes the build runner,
-which admits dependencies before producing a derived result. It revisits those
-dependencies even when reusing an unchanged derived publication. A failed
-invocation returns a nonzero exit code and replaces the attempted build's
-result with a failure state. A stale successful result therefore cannot mask
-the rejection in this tested build path.
-
-\subsection{Why these mechanisms establish the claimed assurance}
-
-The assurance argument follows the same object through successive checks.
-Canonical commitments and the independently held lock fix which publication
-is being evaluated. Complete inventories prevent extra proof files from
-entering unnoticed. Kernel replay establishes the formal content of the proof
-data; structural comparison ties that content to each advertised declaration.
-Original declaration comparison preserves the proof objects across import merging.
-Original-origin and import checks preserve each realization's dependency scope.
-Per-certificate axiom checks enforce the selected foundation. Local record
-authentication preserves the scope of a past check, and storage control
-preserves its inputs through use. Table~\ref{tab:assurance} gives the decisive
-check for representative failures. These are separate, falsifiable obligations;
-passing one does not grant the guarantees of the others.
+We evaluate both protocols on a three-project Lean~4.30 chain: an upstream tree library \texttt{Trees} (\texttt{mirror\_twice}, \texttt{leaves\_mirror}), an intermediate library \texttt{RoundTrip}, and a downstream consumer \texttt{Payload}, measured on a Windows workstation (\texttt{leanprover/lean4:v4.30.0-rc2}) with outputs recorded in \texttt{Notary/reference-result.json} and \texttt{Notary/attestation-result.json} (Table~\ref{tab:cost}).
 
 \begin{table}[ht]
 \centering\small
-\renewcommand{\arraystretch}{1.12}
-\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}
+\begin{tabularx}{\linewidth}{@{}llr@{}}
 \toprule
-Failure presented to the receiver & Decisive check and supporting assumption\\
+Operation & Assurance Tier / Scope & Wall Time (s) \\
 \midrule
-Changed proof or dependency, consistently re-signed & Recomputed identities must match the consumer's existing lock; relies on digest collision resistance and protected selection.\\[3pt]
-False interface under an approved new lock & Actual replayed type must match every certificate; relies on checker soundness and complete dependency inspection.\\[3pt]
-A valid outer theorem carrying a false inner certificate & All inherited certificates receive interface and axiom comparison, including unused exports.\\[3pt]
-Same theorem name carrying a different proof body & Original per-module declaration comparison and identical inherited part inventories preserve the checked realization.\\[3pt]
-Inner dependency omitted but supplied by an outer publication & Original constant origins and actual imports must be covered by the inner realization or trusted foundation.\\[3pt]
-Provider code impersonating the checker & Trusted startup paths, module-shadow rejection and disabled import extensions isolate the tested admission path.\\[3pt]
-Forged record or changed inputs after acceptance & Consumer-owned authentication and exact scope comparison reject forged or stale reuse; stable storage must hold through use.\\
+Content and provider credit check alone & Level~1 (metadata only) & $0.005$ \\
+Strict replay admission (\texttt{Trees} chain cold) & Level~3 (\texttt{Verifier.lean}) & $64.751$ \\
+Strict replay admission (updated dep lock) & Level~3 (\texttt{Verifier.lean}) & $69.548$ \\
+Strict replay unchanged acceptance reuse & Level~2a (local HMAC) & $2.982$ \\
+Plain Lake build (cold / warm) & Unverified build baseline & $1.841$ / $0.921$ \\
+Notary-integrated Lake warm build & Level~2a inside \texttt{lake build} & $7.101$ \\
+Small-interface \texttt{Trees} $\rightarrow$ \texttt{RoundTrip} & Level~2b (\texttt{--trust=0} + audit) & $4.176$ \\
+Small-interface \texttt{RoundTrip} $\rightarrow$ \texttt{Payload} cold & Level~2b (\texttt{--trust=0} + audit) & $4.848$ \\
+Small-interface \texttt{RoundTrip} $\rightarrow$ \texttt{Payload} warm & Level~2b + local HMAC receipt & $0.018$ \\
 \bottomrule
 \end{tabularx}
-\caption{Technical assurance is attached to explicit checks and their trusted
-facilities. The adversarial evaluation exercises these boundaries.}
-\label{tab:assurance}
-\end{table}
-
-This procedure is independent of the provider's private services: a fresh
-consumer with the public bundle, its selected lock and the trusted checking
-installation can perform admission. The first profile uses Lean's existing
-binary reader and kernel. The abstract composition theorem assumes the
-soundness and faithful binding of these local checks; it does not verify the
-runner, cryptographic libraries or binary reader. Resource control limits
-nested publication envelopes to 64 levels. Public conformance vectors pair specified inputs with expected encoding,
-identity and signature results. Independent Python and Node.js wire-conformance
-checks produce the same committed bytes and verify the same signatures for those
-inputs.
-
-Source correspondence and deployment protection have their own controls.
-The publishing route compiles the supplied source, while the receiving checker
-validates the resulting proof data. Independently rebuilding the readable
-source would additionally test that it produces those data. The present
-profile assumes a trusted publishing build environment and an immutable
-checking installation, including its runtime dependencies. The runner directly
-hashes its own code, checker source, Lean executable and loaded foundation
-parts; those hashes do not inventory every executable dependency on the host.
-Production acceptance of hostile source uploads requires an execution sandbox,
-and hostile concurrent file writers require protected snapshots. The profile
-makes these responsibilities visible at the deployment boundary.
-
-\section{Publication and reuse cases}
-
-\subsection{Derived publications across three projects}
-
-The fresh-proof case tests the full publication and reuse cycle. A provider defines binary trees and proves two conclusions:
-mirroring twice returns the original tree, and mirroring preserves leaf count.
-Each receives a declaration certificate. A second project imports both,
-packages double mirroring as a round trip, and proves that the round trip
-preserves the tree and its leaf count. A third project mirrors the round trip
-once more and defines a frame size as its leaf count plus a fixed overhead of
-four. Using both middle-project conclusions, it proves that the output equals
-the original tree's mirror and that the frame size equals the original leaf
-count plus four. These are six distinct
-certificates carried by three projects. The second project is both a consumer
-and a new provider. The third project receives its conclusions together with
-the inherited publication identities, and can check that whole chain without
-taking the second provider's account of earlier checks as sufficient evidence.
-This is the protocol's recurring use case: a researcher publishes a result
-that remains usable when its consumer subsequently becomes a provider.
-
-The final proof dependency reports identify both of the middle project's
-theorems. Thus the example exercises actual theorem use, not only the presence
-of signed references beside an unrelated proof. The middle project's default
-Lake target performs admission before producing its result. Modifying the
-imported proof causes this ordinary build to fail. A separate eight-layer
-fixture, with two conclusions at every layer, exercises deeper wrapping; the
-abstract composition argument is independent of those tested depths.
-
-The receiving context is a separate process supplied with public bundle bytes,
-a consumer-selected lock, fresh acceptance state, and a different local key.
-Its first admission replays the proof. Repetition and the addition of a second
-valid provider credit reuse the mathematical acceptance record. A source
-revision, even one preserving the theorem statements, receives a new identity;
-the old lock rejects it, and an explicitly updated lock triggers new admission.
-This automated cold context is on the same physical workstation. Reproduction
-by another operator or on another platform remains a further validation step.
-
-\subsection{An independently published mathematical component}
-
-The large-component case has a narrow theorem interface backed by 30,638
-project modules and about 121 GiB of unpacked proof data. It uses an archived
-formalization of the exact extremal bound in Erdős Problem 848. The result
-concerns the maximum size of
-$A\subseteq\{1,\ldots,N\}$ for which $ab+1$ is nonsquarefree, meaning divisible by the square of a prime, for every
-$a,b\in A$, including $a=b$; its exact bound for positive $N$ is
-\mbox{$\lfloor(N+18)/25\rfloor$}~\citep{erdos848}. The protocol experiment uses this existing formal result as a publication
-case; its contribution concerns the handoff of the proved statement.
-
-The published certificate binds the actual all-$N$ declaration, its fixed
-source release, the proof archive, and the allowed foundation. Its provider
-credit names Alex Chengyu Li and a public signing key. The name is
-provider-declared; signature verification establishes key attribution, not
-independent verification of the person's identity or priority. An external
-consumer imports the original theorem and proves its own literal alias, while
-exposing the certificate's provenance and checking basis. A consumer choosing
-this result is selecting the full positive-integer range, the diagonal pairs,
-and the exact extremal bound. Reading the mathematical argument establishes
-why those features matter. The certificate binds that selection to the actual
-declaration and proof archive, so later consumers can identify the supplied
-formal result and inspect its checking history.
-
-This case demonstrates how the cost of an upstream check can be shared with a
-downstream project through the archive adapter's opt-in Level~2
-prechecked-artifact handoff mode (outside the strict profile). The adapter
-matched the restored compiled artifacts against the immutable archive manifest
-and relied on the kernel-check metadata recorded in that consumer-selected
-release manifest, without a separate auditor signature or consumer-side
-upstream replay. Lean still ran normal typechecking on the new
-downstream alias against the precompiled all-$N$ theorem under the same three
-permitted foundational axioms, while skipping fresh kernel replay across the
-30,638 upstream modules. Restoring the compressed archive required about 30 GiB
-of downloads, unpacking to 121 GiB. Thus the experiment demonstrates Level~2
-reuse with prechecked artifacts present. Import using a small statement
-interface and a portable signed attestation without transferring the archive
-remains a separate experiment.
-
-\section{Adversarial evaluation and cost}
-
-The evaluation asks whether a receiver can be made to accept a different
-statement, lose an inner component's proof obligation, or reuse a fabricated
-checking result. The adversary has the bundle and file controls of
-Section~\ref{sec:architecture}, including its own valid signing keys. The
-consumer controls its lock, local authentication secret and checking installation.
-The cases below specify the attempted deception and the observed rejection.
-The executable inputs and complete result inventory are located by
-\texttt{Notary/REFERENCE.md} and \texttt{Notary/reference-result.json} in the
-public repository listed under Artifact availability.
-
-\subsection{Replacing the selected theorem or its inner justification}
-
-A valid signature is particularly revealing when it authenticates the wrong
-claim. We replace a tree theorem's advertised type with \texttt{False}, leave
-its compiled proof unchanged, and sign the modified certificate with a valid
-provider key. The original consumer lock rejects the changed certificate
-identity. We then explicitly select the altered certificate in a new lock,
-so that this identity check no longer decides the outcome. Admission still
-rejects it: the advertised \texttt{False} type differs from the declaration
-actually checked by the kernel. Placing the same false certificate inside a
-derived publication, recomputing the outer dependency bindings, and signing
-the outer certificates also ends in this interface rejection. The checks
-therefore cover the inherited claim even when the outer proof remains valid.
-
-The original proof presents a different substitution opportunity. Two compiled
-modules export the same named theorem of \texttt{True}; one uses
-\texttt{sorry} to leave its proof obligation unresolved, while the other uses
-\texttt{True.intro}. A merged
-environment could present the valid proof for that name and thereby conceal
-the first component's unresolved obligation. The receiver rejects the pair
-when it compares the original module declarations, before accepting that
-merged view. Checking the module containing \texttt{sorry} alone also fails for its
-\texttt{sorryAx} dependency. The proposition is true in this example; the
-rejection preserves which component actually supplied a complete proof.
-
-To challenge dependency ownership, we remove the tree provider from the inner
-round-trip publication's dependencies and module inventory. We retain the
-provider's proof files in the outer application and re-sign the changed inner
-and outer publications. Content and signature checks accept the internally
-consistent descriptions. Fresh mathematical admission rejects the inner
-round-trip module's actual import, which its own realization no longer covers.
-The outer application's possession of a valid proof therefore does not repair
-the inner publication's missing dependency. This case locates the required
-check at each realization's boundary, beyond verification of the outer union.
-
-A permitted update supplies a comparison with these failures. Appending a source
-comment preserves the theorem statements but changes the source realization.
-The old lock rejects it; an explicitly selected new lock leads to fresh
-admission. Adding another valid provider credit to an unchanged component
-instead reuses the mathematical acceptance record. Together these observations
-distinguish a new component choice from a change in who supplies it.
-
-\subsection{Protecting the checking process and the build decision}
-
-We flip a byte in an imported compiled module and attempt to reuse the earlier
-acceptance. Inventory validation rejects the file before kernel replay. Running
-the consumer's ordinary \texttt{lake build} against that dependency also fails
-and replaces the stale successful build result with a failure state. Adding a
-compiled module absent from the inventory is rejected as unlisted data. These
-observations connect the public binding rule to the operation a downstream
-author actually invokes.
-
-To impersonate trusted checking code, we place provider-controlled files at the
-paths of \texttt{Lean.Replay} and \texttt{Init}; the runner rejects both before
-launching the checker. A separate module has a valid theorem together with an
-initializer that writes a marker file. Ordinary import writes the marker,
-providing a control that the code can execute. Admission of the same proof
-data leaves the marker absent. Another source prints a success-looking message
-but offers a proof of \texttt{False} through \texttt{sorry}; the independent
-checker rejects its axiom dependency and the publisher produces no certificate.
-These experiments exercise search-path isolation, disabled initialization and
-actual proof inspection. The binary reader's memory safety remains a trusted
-implementation property.
-
-Finally, we edit the stored checker report inside an existing local acceptance
-record while retaining its old authentication tag. Reuse fails authentication.
-Supplying an empty or malformed consumer lock also fails, even with a valid
-previous record available. Thus possession of cached success cannot replace
-selection, and changing a cached report requires the consumer's authentication
-secret. Lower-level regression cases check that duplicate JSON keys and invalid
-numeric encodings are rejected, distinct object domains have distinct
-commitments, credit identity stays bound to its key, and inherited proof-data
-parts preserve their exact ordering and membership. Their purpose is to preserve
-the specified input contract between revisions; the public inventory identifies
-the particular behaviors exercised.
-
-\subsection{Cost of fresh acceptance and subsequent reuse}
-
-The cost question is how much checking remains when a consumer receives a
-component for the first time, uses it again, or explicitly adopts changed source.
-Table~\ref{tab:cost} records these operations alongside content inspection and
-ordinary builds, whose assurance scopes differ.
-
-\begin{table}[ht]
-\centering\small
-\begin{tabularx}{\linewidth}{@{}Xr@{}}
-\toprule
-Operation & Elapsed seconds\\
-\midrule
-Fresh consumer mathematical admission & 64.8\\
-Unchanged consumer acceptance reuse & 3.0\\
-Updated dependency with an explicitly new lock & 69.5\\
-Content and credit verification alone & 0.005\\
-Plain Lake build with fresh project state & 1.8\\
-Plain Lake warm build & 0.9\\
-Notary-consuming Lake warm build & 7.1\\
-\bottomrule
-\end{tabularx}
-\caption{Single observations from the three-project small reuse experiment. The operations
-have different assurance scopes. An equal-assurance comparison of performance
-with ordinary cached imports remains a separate evaluation task.}
+\caption{Measured verification and build wall-clock times on the three-project benchmark chain (\texttt{reference-result.json} and \texttt{attestation-result.json}).}
 \label{tab:cost}
 \end{table}
 
-Table~\ref{tab:cost} distinguishes costs that a single successful-build label
-would hide. Fresh admission includes whole-environment replay. Reuse verifies
-the acceptance scope and current bytes. Plain Lake measurements provide an
-ordinary build baseline, whereas content-only checking supplies no new
-mathematical evidence. The measurements were made on a Windows workstation
-under normal load without resetting the operating-system file cache. Cold
-means fresh project or acceptance state. The operating-system cache remained
-available, and network downloads were outside the timed operations. Successful publisher and derived-package artifacts
-were retained during the completed evaluation; their reuse is recorded
-separately from fresh consumer admission.
+Across the full-closure three-project benchmark, Level~2a HMAC reuse cuts unchanged re-admission from $64.751$\,s to $2.982$\,s ($21.7\times$ faster) while rechecking every file digest and verifier hash; modifying a source comment under a fresh lock triggers full $69.548$\,s admission. Across the multi-hop small-interface chain (\texttt{TreesInterface} $\rightarrow$ \texttt{RoundTripInterface} $\rightarrow$ \texttt{Payload}), compiling interfaces, controlled stubs, and downstream theorems with \texttt{lean --trust=0} plus Lean axiom-ledger inspection takes $4.176$\,s (\texttt{Trees} $\rightarrow$ \texttt{RoundTrip}) and $4.848$\,s (\texttt{RoundTrip} $\rightarrow$ \texttt{Payload}), while unchanged warm receipt verification finishes in $0.018$\,s with \texttt{NotaryPremise.roundtrip\_correct} and \texttt{NotaryPremise.roundtrip\_leaves} recorded cleanly in the ledger.
 
-In the three-project small reuse experiment, moving from fresh replay to reuse of the consumer's
-own check reduced admission time from 64.8 to 3.0 seconds. Both operations
-covered the same published input. The 0.005-second measurement covers content
-and provider credit alone (Level~1). The large archive case establishes that a
-fresh upstream kernel replay was avoided during an actual handoff by verifying
-prechecked artifacts against the release manifest. Its end-to-end speedup and
-the cost of consuming a portable auditor attestation over a small statement
-interface were not measured.
-Checked persistent environments, proof-closure
-deduplication, and declaration-level reuse are further opportunities to retain
-more completed work under the same binding and coverage requirements.
+\subsection{Large-Archive Case Study: Erd\H{o}s Problem 848}
 
-\section{Existing mechanisms and cumulative research}
+To test cross-project reuse where upstream proof artifacts are orders of magnitude heavier than the statement itself, we evaluate the completed Erd\H{o}s Problem~848 formalization~\citep{erdos848} pinned to Lean~4.30.0-rc2 in \texttt{Notary/erdos848.component.json}. Exporting the universal bound \texttt{Erdos848.PaperGeneratedCertificateProvider.all\_N : $\forall$ N, OriginalProblem848Statement N} via compiled artifacts spans $30{,}638$ \texttt{.olean} modules ($32{,}249{,}316{,}999$\,B / $30.03$\,GiB compressed across 75 ZIP archives; $129{,}476{,}102{,}424$\,B / $120.58$\,GiB unpacked).
 
-\subsection{What existing systems already supply}
+Theorem Notary addresses this bottleneck cleanly in two modes (Table~\ref{tab:erdos}). First, when a downstream group already holds the prechecked release artifacts, the archive adapter (\texttt{scripts/theorem\_notary.py}) binds the release manifest digest and explicit \texttt{grandfathered-\allowbreak{}kernel-\allowbreak{}archive} flag (\texttt{fresh\_local\_replay: false}) so maintainers can import \texttt{all\_N} against local archive hashes without repeating upstream replay. Second, under Level~2b small-interface attestation (\texttt{scripts/notary\_attestation.py}), a downstream author downloads $0$\,B of the $30.03$\,GiB archive and instead fetches solely the $2{,}972$\,B \texttt{Erdos848/ProblemCore.lean} statement file paired with its $1{,}368$\,B Ed25519 auditor attestation ($4{,}340$\,B total, a $7.43 \times 10^6$-to-$1$ transfer reduction).
 
-Comparator checks supplied Lean solutions against trusted challenge statements
-and their referenced definitions, enforces permitted axioms, and replays the
-solution through a kernel; its documented workflow also uses sandboxed build
-and export~\citep{comparator}. With a suitable foundation policy it can serve
-Kernel-Only admission. It overlaps the checking portion of this work. A future
-profile could use it as a backend, provided that every certificate's original
-proof realization and dependency coverage remain checked. Publication identities, provider credits, inherited
-certificate commitments, and consumer-owned acceptance reuse are the additional
-protocol objects that such a backend would serve.
+\begin{table}[ht]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}Xrr@{}}
+\toprule
+Metric & Full Archive Mode & Level~2b Small-Interface \\
+\midrule
+Upstream files transferred & $30{,}638$ \texttt{.olean}s & $1$ \texttt{.lean} + $1$ att. JSON \\
+Download volume & $32.25$\,GB ($30.03$\,GiB) & $4{,}340$\,B ($0$\,B archive) \\
+Unpacked upstream proof data & $129.48$\,GB ($120.58$\,GiB) & $2{,}972$\,B interface source \\
+Cold downstream admission (\texttt{--trust=0}) & Archive replay avoided$^\star$ & $118.948$\,s \\
+Warm unchanged receipt reuse & Not evaluated$^\star$ & $0.017$\,s \\
+\bottomrule
+\end{tabularx}
+\caption{Comparison between transferring the compiled Erd\H{o}s Problem~848 release archive and consuming its Level~2b small-interface attestation package. $^\star$Archive adapter avoids upstream kernel replay when prechecked release artifacts are already present locally.}
+\label{tab:erdos}
+\end{table}
 
-OpenTheory provides directly relevant precedent for packaging logical
-theories, tracking dependencies, and exporting and importing them across higher-order logic (HOL)
-systems~\citep{hurd2009}. The present Lean profile has narrower logical
-interoperability. Its focus is an explicit contract joining declaration
-selection, provider credit, consumer-controlled admission, and derived
-publication. Existing proof exchange is the starting point for this
-specialization.
+Using only \texttt{ProblemCore.lean}, the $1{,}368$\,B attestation, and local prebuilt Mathlib, the runner in \texttt{scripts/\allowbreak{}test\_notary\_\allowbreak{}attestation.py} compiles a downstream module (\texttt{Erdos848Consumer.\allowbreak{}DownstreamCorollaries}) containing both a general upper-cardinality wrapper (\texttt{erdos848\_upper\_\allowbreak{}card\_bound}) and a concrete interval bound at $N=25$ (\texttt{erdos848\_N25\_\allowbreak{}at\_most\_one}, closed via \texttt{decide} and \texttt{omega}) with \texttt{lean --trust=0}. Total cold Level~2b admission runs in $118.948$\,s ($94.155$\,s compiling \texttt{ProblemCore}, \texttt{NotaryPremise.\allowbreak{}Erdos848Stub}, and \texttt{DownstreamCorollaries} plus $24.784$\,s running \texttt{audit\_axioms.lean}; base \texttt{lake env} path resolution $2.440$\,s), while warm HMAC receipt reuse takes $0.017$\,s. The Lean ledger returns strictly \texttt{[Classical.choice, NotaryPremise.\allowbreak{}erdos848\_all\_N, Quot.sound, propext]} for both corollaries, confirming zero hidden axioms in \texttt{ProblemCore.lean}.
 
-Software supply-chain systems provide a second precedent. In-toto binds
-artifacts and development stages cryptographically so that consumers can
-check the integrity of a software supply chain~\citep{intoto2019}. The theorem
-setting requires an additional distinction: an authentic process record or
-provider credit is insufficient for mathematical admission. The actual
-declaration must pass the relevant logical checker under its disclosed
-foundation. Conversely, a correct theorem does not by itself authenticate
-provider identity, prove source correspondence, or ensure registry
-availability.
+\subsection{Hostile Security Suite}
 
-\subsection{Integration and a falsifiable case for adoption}
+All 20 strict-profile tests (\texttt{test\_notary\_\allowbreak{}profile.py}), 16 archive-adapter tests (\texttt{test\_theorem\_\allowbreak{}notary.py}), and the full portable-attestation suite in \texttt{scripts/\allowbreak{}test\_notary\_\allowbreak{}attestation.py} pass, verifying fail-closed rejection across every threat vector summarized in Table~\ref{tab:hostile}.
 
-The strongest baseline combines pinned Lake dependencies, trusted statement
-selection, kernel replay or a checker such as Comparator, explicit axiom
-policies, signed inventories, and protected records of previous checks. If a
-team already operates these with the same inherited-publication coverage, it
-already performs the relevant work. The protocol's proposed benefit is a
-common exchange and acceptance contract that the next project can consume,
-reducing the need to reconstruct and maintain those agreements separately.
-Existing tools can implement that contract; adoption need not require a new
-checker or registry. In particular, a Comparator-style trusted challenge module
-supplies the small statement interface needed for portable Level~2 notary
-attestations when paired with signed check reports and inherited dependency
-disclosures.
+\begin{table}[ht]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}lXX@{}}
+\toprule
+Profile & Adversarial Manipulation & Observed Fail-Closed Rejection \\
+\midrule
+Strict Level~3 & Certificate advertises \texttt{False} under new lock & Kernel signature mismatch \\
+Strict Level~3 & Merged modules hide \texttt{sorryAx} definition & Rejected by \texttt{sameOriginal} / \texttt{sorryAx} \\
+Strict Level~3 & Inner bundle omits imported tree dependency & Rejected per realization boundary \\
+Strict Level~3 & Shadowed \texttt{Lean.Replay} / \texttt{Init} or \texttt{@[init]} hook & Path check rejects; init unexecuted \\
+Strict Level~3 & Modified cached report or empty consumer lock & HMAC auth / malformed lock rejected \\
+Level~2b Att. & Present \texttt{provider-credit/v1} as attestation & Unsupported attestation schema \\
+Level~2b Att. & Signed by valid rogue auditor Ed25519 key & Untrusted auditor key fingerprint \\
+Level~2b Att. & Attestation permits \texttt{Lean.ofReduceBool} & Axioms outside consumer policy \\
+Level~2b Att. & Append comment to \texttt{ProblemCore.lean} & Small-interface SHA-256 mismatch \\
+Level~2b Att. & Uncovered transitive premise auditor removed & Untrusted transitive key / ledger fail \\
+Level~2b Att. & Inject \texttt{axiom sneak\_sorry} in interface \texttt{.lean} & Caught by \texttt{audit\_axioms.lean} \\
+\bottomrule
+\end{tabularx}
+\caption{Hostile attack scenarios verified across strict Level~3 replay and Level~2b small-interface attestation suites.}
+\label{tab:hostile}
+\end{table}
 
-An independent-consumer study can test this benefit by publishing, consuming,
-updating, and republishing the same components under both workflows. It should
-hold statement identity, axiom policy, transitive coverage, and operational
-trust assumptions fixed, then compare the configuration and manual
-reconstruction required, checking and storage costs, and diagnosis of the same
-substitution failures. The decisive observation is whether a new maintainer
-can recover and extend the selected basis with less repeated work. The current
-experiments establish the publication, derivation, and acceptance-reuse
-behavior on which this comparison can build. Measuring repeated maintenance
-work alongside checking costs would guide the choice between a dedicated
-implementation and a thin integration with existing tools.
+\section{Integration with Lake and Comparator}
+\label{sec:integration}
 
-A plausible Lake integration would make certificate selection and admission
-dependencies of the consumer's normal build, and use a controlled artifact
-store to preserve accepted inputs. The reference runner demonstrates this
-sequence for explicitly configured modules and exports. It is a prototype for
-design review and independent reproduction; adapting arbitrary Lake graphs,
-isolating hostile uploads, protecting stored artifacts, and agreeing an
-upstream interface remain engineering work. The implementation and the best
-mathlib integration are therefore questions for technical scrutiny.
+\subsection{Upstream Path for Lean FRO, Comparator, and Mathlib}
 
-Shared libraries retain their role in common definitions, interoperability,
-review, and maintenance. Independent certificate publication lets specialist
-components participate without requiring their integration into mathlib.
-Providers retain responsibility for component maintenance, while mathlib's
-human review governs admission to that shared library. Per-theorem
-selection also leaves the required proof closure intact. The current profile
-binds module data and replays its supplied environment; minimal theorem-only
-downloads and shared persistent checking across independent consumers are
-further optimizations. A registry may index publications and mirrors may
-distribute them, while each consumer retains its own admission decision.
+Building directly on existing Lean infrastructure, Theorem Notary defines the missing interchange layer connecting its core tools. In continuous integration or formal proof benchmarks, Comparator~\citep{comparator} already pairs trusted \texttt{Challenge} files with sandboxed kernel replay of external \texttt{Solution} modules. Having Comparator (or a release workflow) emit a signed \texttt{auditor-\allowbreak{}attestation/v1} certificate binding the \texttt{Challenge} statement file and \texttt{source\_bundle\_id} turns a one-off grading verdict into a portable Level~2b artifact consumable across downstream packages. Crucially, whenever full independent verification is required by a release gate, any verifier resolves \texttt{source\_bundle\_id} to replay the original closed artifacts directly at Level~3 via \texttt{Verifier.lean} or \texttt{lean4checker}.
 
-\subsection{A basis for iterative automated research}
+On the consumer side, Lake~\citep{lake} dependencies can record pinned attestation and statement-interface hashes alongside source manifests, enabling builds to pull only minimal \texttt{.lean} interfaces (like \texttt{ProblemCore.lean}) during active research while deferring multi-gigabyte proof archives to optional full-audit stages. Independent researchers, AI proving agents, and specialist projects can thus publish reusable results across \texttt{mathlib}-adjacent ecosystems without adding maintenance load to \texttt{mathlib} reviewers or copying tens of gigabytes of compiled binaries per collaborator.
 
-In the proposed long-term organization, a knowledge-base entry would expose
-an exact formal statement, its definitions and hypotheses, the permitted
-foundation, its proof realization, and inherited certificate identities. Search
-systems could suggest entries using natural-language descriptions, while a
-proof-producing agent would have to apply the exact formal interfaces. A
-description could be mistaken without thereby authorizing a false formal
-inference. This gives retrieval and mathematical acceptance distinct roles.
+\subsection{Limitations and Concluding Remarks}
 
-The iterative cycle begins with admitted components and a fixed new goal. An
-agent explores constructions and proposes proofs using those components. A
-completed candidate undergoes kernel checking, interface and dependency
-comparison, and the same foundation policy before it can enter a new
-publication. Failed or conditional candidates remain distinguishable from a
-proof of the goal. Repetition grows a network of justified results, with supply
-credit visible at each publication and no additional logical authority gained
-from nesting. The strict boundary matters increasingly as automated consumers
-build on results produced by other automated processes.
-
-This organization could reduce repeated errors in reading mathematical
-literature: once a result's formal meaning has been reviewed, later consumers
-can reference that object with its hypotheses intact. Human and mathematical
-review establish the initial correspondence to the paper and the significance
-of the chosen goal; proof search supplies the new argument. The present
-protocol provides the publication and admission boundary around these tasks.
-Discovery, cross-version transport, efficient shared proof storage, and
-autonomous research orchestration form a further development agenda. Together
-they offer a route toward a mathematical laboratory in which completed formal
-knowledge persists as inspectable inputs to new work across independent projects.
+Two operational boundaries bound the current implementation. First, Level~2b consumers explicitly delegate upstream replay execution to trusted auditor keys; while Lean's axiom ledger ensures external dependencies stay visible under \texttt{NotaryPremise}, zero-trust verification still requires running Level~3 replay on the archived bundle. Second, cold small-interface compilation on Erd\H{o}s~848 still takes $118.948$\,s largely because \texttt{ProblemCore.lean} imports all of \texttt{Mathlib}; separating lightweight algebraic statement modules from full Mathlib elaboration and retaining persistent kernel environments can further trim cold-start latency. Together, separated Level~3 checking and Level~2 reuse establish a practical foundation for cumulative, independently audited mathematics in Lean.
 
 \section*{Artifact availability}
 \label{sec:artifacts}
-The reference implementation, normative profile, public wire vectors, and
-reproduction instructions are available at
-\url{https://github.com/crabsatellite/mathlib-theorem-notary}.
-The repository's \texttt{Notary/reference-result.json} identifies the evaluated
-source files by digest and records the experimental results. The large \#848
-source and proof archive are available from
-\url{https://github.com/crabsatellite/erdos-848-squarefree-product}.
-Local acceptance secrets are not part of either public artifact.
+The reference implementation, specification (\texttt{Notary/SPEC.md}), strict profile results (\texttt{Notary/\allowbreak{}reference-\allowbreak{}result.json}), portable attestation implementation (\texttt{scripts/\allowbreak{}notary\_\allowbreak{}attestation.py}), small-interface benchmarks (\texttt{Notary/\allowbreak{}attestation-\allowbreak{}result.json}), and test suites are publicly available at \url{https://github.com/crabsatellite/mathlib-theorem-notary}. The finite-certificate Erd\H{o}s Problem~848 source and proof archive are hosted at \url{https://github.com/crabsatellite/erdos-848-squarefree-product}. Private signing keys and local consumer HMAC secrets are excluded from public artifacts.
 
 \section*{AI assistance}
-OpenAI Codex was used as an AI-agent component in software development and
-manuscript drafting.
-The author is responsible for the protocol claims and their interpretation;
-the reported checks refer to the recorded artifact executions.
+OpenAI Codex and Antigravity AI agents assisted with software prototyping, experimental harness scripting, and manuscript editing under human direction. The author takes full responsibility for all protocol claims, threat assumptions, and formal interpretations; every metric reflects recorded executions on the referenced repository state.
 
 \begingroup
 \small

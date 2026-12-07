@@ -1,69 +1,23 @@
-# Contribution and prior work
+# Contribution and Comparison with Existing Lean Tooling
 
-The research question is how to hand off an exact checked theorem component
-between projects while preserving publicly inspectable proof material, provider
-credit, dependency identities, and explicit acceptance scope. The contribution
-is a concrete Lean exchange and admission contract, with an executable build
-integration and hostile composition tests.
+The core problem addressed by Theorem Notary is **amortizing verification time and artifact transfer across independent Lean projects** without surrendering kernel accountability or formal provenance.
 
-External theorem reuse and proof checking have substantial prior art. Ordinary
-Lean already serializes environments and imports external modules. Its manual
-also describes separate checking of complete `.olean` environments through
-`lean4checker`. The reference implementation uses Lean's existing replay
-machinery, rather than introducing a new proof kernel. [Lean manual](https://lean-lang.org/doc/reference/latest/Elaboration-and-Compilation/)
+## Relation to Lean's Current Stack and Prior Systems
 
-Hurd's **OpenTheory: Package Management for Higher Order Logic Theories**,
-PLMMS 2009, ACM, pp. 31–37, provides exported/imported theory packages, explicit
-dependency management and proof exchange across HOL systems. The subsequent
-**The OpenTheory standard theory library**, NFM 2011, LNCS 6617, pp. 177–191,
-develops this programme. These are direct prior work, not distant analogies.
-Our present pinned-Lean profile does not provide OpenTheory-style cross-system
-theory interpretations. [2009 paper](https://www.gilith.com/papers/article.pdf),
-[author's publication records and canonical 2011 citation](https://www.gilith.com/opentheory/)
+- **[Lake](https://lean-lang.org/doc/reference/latest/Build-Tools-and-Distribution/Lake/)**: Provides pinned package manifests and content-cached `.olean` builds within a trusted dependency closure. Theorem Notary adds signed theorem-level interfaces, Level 3 data-only replay guarantees, and Level 2b small-interface imports that skip multi-gigabyte upstream build caches.
+- **[`Lean.Environment.replay` / `lean4checker`](https://github.com/leanprover/lean4/blob/v4.30.0-rc2/src/Lean/Replay.lean)**: Supplies the data-only kernel replay primitive over closed environments without tactic execution. Theorem Notary uses Lean's replay kernel inside `Verifier.lean`, adds consumer locks, multi-hop per-realization coverage (`check_realization_coverage`), HMAC local reuse (`64.751 s -> 2.982 s`), and cross-project small-interface attestations.
+- **[Comparator](https://github.com/leanprover/comparator/tree/2312244ac716564a61cc0bf4e107d9abf1757a61)**: Judges an untrusted `Solution` module against a trusted `Challenge` module inside a `landrun` sandbox using `lean4export` and optional external kernels (`nanoda`). Theorem Notary generalizes Comparator's trusted `Challenge` pattern into composable multi-project certificates (`auditor-attestation/v1` over small `.lean` statement interfaces) so a one-shot Comparator verification can be reused downstream (`4,340 B` vs `30.03 GiB` compressed on Erdős 848) while keeping the full Level 3 bundle addressable.
+- **[OpenTheory](https://www.gilith.com/opentheory/)**: Exports and imports primitive kernel proof articles across HOL provers. Theorem Notary specializes to native Lean 4 interfaces, separating optional full-closure archive audit (Level 3) from fast downstream statement-interface consumption (Level 2b).
+- **[in-toto](https://www.usenix.org/system/files/sec19-torres-arias.pdf)**: Cryptographically binds software build steps and supply provenance. Theorem Notary enforces an explicit separation (`Composition.lean`): supply attribution (`provider-credit/v1`, `"mathematical_endorsement": false`) records origin only, distinct from both Level 3 kernel replay and signed Level 2b auditor attestations (`auditor-attestation/v1`).
 
-Torres-Arias, Afzali, Kuppusamy, Curtmola and Cappos, **in-toto: Providing
-farm-to-table guarantees for bits and bytes**, USENIX Security 2019, addresses
-cryptographically bound software supply-chain stages. It supplies a relevant
-attestation design precedent; mathematical kernel admission is an additional
-domain-specific contract. Hashes, signatures and provenance chains themselves
-are established mechanisms. [Published proceedings paper](https://www.usenix.org/system/files/sec19-torres-arias.pdf?download=1)
+| System | Unit of Verification | Cross-Project Binding | Incremental Reuse | Upstream Transfer on Heavy Proofs |
+|---|---|---|---|---|
+| Lake | Package `.olean` tree | Pinned git / manifest | Cached `.olean` timestamps | Full `.olean` closure |
+| `lean4checker` | Whole Lean environment | Workspace `.olean` closure | Full-tree rerun | Full `.olean` closure |
+| Comparator | Single `Solution` submission | Trusted `Challenge` file | Per-submission check | Challenge module + solution build |
+| OpenTheory | Low-level HOL proof article | Theory package IDs | Article-level composition | Full low-level proof articles |
+| **Theorem Notary** | Bundle & exported declaration | Signed `bundle_id` / iface SHA-256 | Level 2a / 2b HMAC reuse (`18 ms`–`3.0 s`) | `4,340 B` interface + attestation (`0 B` archive on #848) |
 
-| Baseline | Existing capability | What this implementation adds or specializes |
-|---|---|---|
-| Ordinary Lean/Lake | External module imports, elaboration, builds, cached artifacts | Per-theorem publication identity, provider credit, locked transitive certificate binding, and admission as an explicit default build dependency |
-| Lean environment replay/checker | Kernel replay of serialized declarations | Binding its actual result to selected interfaces, permitted axiom closure, supplied bytes and consumer-owned reuse evidence |
-| OpenTheory | Packaged theory exchange and composition, including cross-prover transport | A Lean-specific realization and provider-credit profile; this work has narrower logical interoperability |
-| in-toto and signed artifact manifests | Authenticated artifact and process provenance | Theorem-specific type/axiom checks; provider signature is insufficient for mathematical admission |
-| Hash-only bundle verification | Byte and signature consistency | Fresh mathematical admission or exact local receipt reuse, with assurance states reported separately |
+## Trust Boundaries vs. Adoption Path
 
-The abstract composition result proves soundness by induction on finite accepted
-dependency derivations, assuming sound foundation and local checked inference.
-It explains why depth and additional valid provider credits do not add logical
-authority. This is a formal protocol invariant under explicit hypotheses; it
-does not constitute a verification of the Python implementation, the kernel,
-the filesystem or cryptographic primitives.
-
-## Practical value and falsifiable next evidence
-
-The strongest use case is an independently maintained, expensive formal proof
-component consumed by several projects. A named theorem can carry a stable
-identity, source, logical foundation and provider attribution without requiring
-its repository to be merged into mathlib. A consumer can distinguish a recorded
-check from a new check and reuse only the exact scope it already accepted.
-This addresses proof-state handoff and repeated provenance reconstruction.
-
-It does not produce missing mathematical lemmas, establish that a formal
-statement matches a human theorem, reduce the initial proof-data closure to a
-tiny certificate, or remove toolchain migration work. Current full-closure
-replay can cost more than ordinary cached Lean import. A speedup claim requires
-equal-assurance comparisons on large components and cannot be inferred from a
-small warm-receipt demonstration.
-
-For a protocol paper and reference artifact, the combination is a defensible
-engineering contribution. A broad first-of-kind claim is not established by
-this bounded related-work review. The strongest remaining adoption evidence is
-an independent operator consuming a real external component, a second consumer
-updating it successfully, and recorded differences in checking cost and failure
-diagnosis against their current workflow. A second nontrivial mathematical case,
-an independently implemented full bundle verifier, and immutable acceptance
-storage would materially strengthen the work beyond the current prototype.
+Level 3 (`Verifier.lean`) requires zero delegation to an upstream auditor once local Lean/stdlib binaries are trusted. Level 2b (`portable-attestation/v1`) trades upstream consumer-side replay for trust in the designated auditor's Ed25519 signature and replay execution, while relying locally on `lean --trust=0` and `audit_axioms.lean` to keep every external assumption explicitly surfaced under `NotaryPremise` in Lean's own axiom ledger. A natural integration for Lean FRO / `mathlib` connects Comparator (producing `auditor-attestation/v1` receipts on CI passes) with Lake (consuming minimal `*Core.lean` interfaces by default and upgrading to Level 3 audit on demand).
