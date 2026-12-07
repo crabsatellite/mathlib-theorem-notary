@@ -2,20 +2,20 @@
 
 This repository validates both profiles against real `lean --trust=0` executions, with structured results saved in [`reference-result.json`](reference-result.json) and [`attestation-result.json`](attestation-result.json).
 
-## 1. Strict Level 3 Replay & Level 2a Reuse (`theorem-notary/lean-4.30-fresh/v1`)
+## 1. Full-Archive Replay & Local HMAC Bundle Reuse (`theorem-notary/lean-4.30-fresh/v1`)
 
-Verified via `python scripts/test_notary_profile.py` (20 tests spanning 15 `attacks_rejected` checks in [`reference-result.json`](reference-result.json)), [reference runner](../scripts/notary_reference_experiment.py), [overlap probe](../scripts/notary_overlap_probe.py), and [dependency probe](../scripts/notary_dependency_probe.py). Note: fresh consumer admission (`64.751 s`) replays the full transitive `Init` stdlib closure (consistent with `63.276 s` `publisher.kernel_ms` out of `73.426 s` total in the publisher replay) instead of trusting prebuilt `Init` `.olean`s as cold `lake build` (`1.841 s`) does.
+Verified via `python scripts/test_notary_profile.py` (20 tests spanning 15 `attacks_rejected` checks in [`reference-result.json`](reference-result.json)), [reference runner](../scripts/notary_reference_experiment.py), [overlap probe](../scripts/notary_overlap_probe.py), and [dependency probe](../scripts/notary_dependency_probe.py). Note: fresh consumer admission on this `Init`-only three-package chain (`64.751 s`) replays the full transitive `Init` stdlib closure (consistent with `63.276 s` `publisher.kernel_ms` out of `73.426 s` total in the publisher replay) instead of trusting prebuilt `Init` `.olean`s as cold `lake build` (`1.841 s`) does.
 
 ### Observed Timings (`Trees -> RoundTrip -> Payload`, [`reference-result.json`](reference-result.json))
 
-| Operation | Assurance Tier / Scope | Elapsed (s) |
+| Operation | Workflow Stage / Mechanism | Elapsed (s) |
 |---|---|---:|
-| Fresh consumer admission (`Verifier.lean`) | Level 3 (full closure replay) | 64.751 |
-| Unchanged consumer acceptance reuse | Level 2a (local HMAC receipt) | 2.982 |
-| Changed dependency after explicit new lock | Level 3 (full closure replay) | 69.548 |
-| Content and provider credit checking alone | Level 1 (metadata only) | 0.005 |
+| Fresh consumer admission (`Verifier.lean`) | Full-archive closure replay | 64.751 |
+| Unchanged consumer acceptance reuse | Local HMAC bundle receipt | 2.982 |
+| Changed dependency after explicit new lock | Full-archive closure replay | 69.548 |
+| Content and provider credit checking alone | Metadata-only baseline (no kernel check) | 0.005 |
 | Plain Lake build (fresh / warm) | Unverified build baseline | 1.841 / 0.921 |
-| Notary-consuming Lake warm build | Level 2a inside `lake build` | 7.101 |
+| Notary-consuming Lake warm build | Local HMAC bundle receipt inside `lake build` | 7.101 |
 
 ### Strict-Profile Hostile Fixtures
 
@@ -29,7 +29,7 @@ Verified via `python scripts/test_notary_profile.py` (20 tests spanning 15 `atta
 | Shadow `Lean.Replay` or `Init`, or include `@[init]` file-writing hook | Search-path check rejects before launch; `extensions_initialized = false` leaves marker absent. |
 | Tamper saved consumer HMAC receipt | HMAC comparison fails authentication; cannot self-authorize from body fields. |
 
-## 2. Level 2b Portable Small-Interface Attestation (`theorem-notary/portable-attestation/v1`)
+## 2. Portable Small-Interface Hybrid PQC Attestation (`theorem-notary/portable-attestation/v1`)
 
 Verified via `python scripts/test_notary_attestation.py` against pinned `leanprover/lean4:v4.30.0-rc2` (`Mathlib` commit `54e71fa9173471d591658f5380c46aaf050bbaae`; OpenSSL 3.5+ `libcrypto` hybrid `ed25519+ml-dsa-65` signatures by default with `32 B` + `1,952 B` public keys, `64 B` + `3,309 B` signatures, and `require_pqc=True` anti-downgrade enforcement; prebuilt local `Init` and `Mathlib` `.olean`s remain in the local TCB under `lean --trust=0`, and preventing elaboration-time side effects inside `interface_files` relies on Glass-Box inspection, auditor review, or OS sandboxing while `mathlib_commit` relies on consumer manifest pinning). All measurements recorded in [`attestation-result.json`](attestation-result.json).
 
@@ -37,8 +37,8 @@ Verified via `python scripts/test_notary_attestation.py` against pinned `leanpro
 
 | Experiment | Metric / Scope | Measured Value |
 |---|---|---:|
-| `Trees -> RoundTrip` (cold) | Level 2b `lean --trust=0` + Lean axiom audit (`ed25519+ml-dsa-65`) | 6.676 s |
-| `RoundTrip -> Payload` (cold / warm) | Level 2b `lean --trust=0` / local HMAC receipt | 9.349 s / 0.034 s |
+| `Trees -> RoundTrip` (cold) | Small-iface `lean --trust=0` + Lean axiom audit (`ed25519+ml-dsa-65`) | 6.676 s |
+| `RoundTrip -> Payload` (cold / warm) | Small-iface `lean --trust=0` / local HMAC `attestation-receipt/v1` | 9.349 s / 0.034 s |
 | Erdős 848 full archive (avoided) | `30,638` `.olean`s (`32,249,316,999` B zip / `129,476,102,424` B unpacked) | **0 B downloaded** |
 | Erdős 848 portable package | `ProblemCore.lean` (`2,972` B) + hybrid attestation (`8,460` B) | **11,432 B** (`11.16 KiB`) |
 | Erdős 848 cold downstream admission | Compile `ProblemCore` + stub + Mathlib corollaries (`97.095 s`) + `audit_axioms.lean` & `NotaryPremise` scan (`25.365 s`); separate pre-admission `lake env` lookup `4.884 s` | 122.478 s |
@@ -65,4 +65,4 @@ Additional adversarial regressions verified in `scripts/test_notary_attestation.
 
 - [`Composition.lean`](Composition.lean) proves inductive multi-hop soundness (`composition_sound`) and attribution separation (`credit_independent`, `replace_valid_credit`) with empty axiom dependencies.
 - `python scripts/test_theorem_notary.py` (16 tests) exercises Ed25519 domain separation and the manifest-pinned archive binding in `erdos848.component.json`.
-- Remaining future hardening includes cross-operator/cross-platform reproduction, sandboxed compilation for untrusted third-party sources before Level 3 replay (such as `Comparator`/`landrun`), and direct `Lake` dependency integration.
+- Remaining future hardening includes cross-operator/cross-platform reproduction, sandboxed compilation for untrusted third-party sources before full-archive replay (such as `Comparator`/`landrun`), and direct `Lake` dependency integration.
