@@ -33,19 +33,25 @@ Verified via `python scripts/test_notary_profile.py` (20 tests spanning 15 `atta
 
 In portable small-interface mode, upstream auditors sign an `auditor-attestation/v1` envelope (distinct from origin-only `provider-credit/v1` envelopes) binding a small `.lean` interface such as `Erdos848/ProblemCore.lean` (`2,972 B`), while optional `attested_store` maps transitive upstream `attestation_id`s. Downstream consumers synthesize controlled `NotaryPremise.<id>` stubs, compile interfaces and corollaries under `lean --trust=0`, run `audit_axioms.lean` to enforce policy axioms and reject any non-stub `NotaryPremise.*` declarations (including test-injected custom axioms such as `sneak_sorry`), and cache subsequent unchanged builds via local HMAC `attestation-receipt/v1` receipts binding `target_declarations`, `signature_schemes`, and `objects/` `.olean` digests (`built_oleans`).
 
-Verified via `python scripts/test_notary_attestation.py` against pinned `leanprover/lean4:v4.30.0-rc2` (`Mathlib` commit `54e71fa9173471d591658f5380c46aaf050bbaae`; OpenSSL 3.5+ `libcrypto` hybrid `ed25519+ml-dsa-65` signatures by default with `32 B` + `1,952 B` public keys, `64 B` + `3,309 B` signatures, and `require_pqc=True` anti-downgrade enforcement; prebuilt local `Init` and `Mathlib` `.olean`s remain in the local TCB under `lean --trust=0`, and preventing elaboration-time side effects inside `interface_files` relies on Glass-Box inspection, auditor review, or OS sandboxing while `mathlib_commit` relies on consumer manifest pinning). All measurements recorded in [`attestation-result.json`](attestation-result.json).
+Verified via `python scripts/test_notary_attestation.py` against pinned `leanprover/lean4:v4.30.0-rc2` (`Mathlib` commit `54e71fa9173471d591658f5380c46aaf050bbaae`; OpenSSL 3.5+ `libcrypto` hybrid `ed25519+ml-dsa-65` signatures with `32 B` + `1,952 B` public keys, `64 B` + `3,309 B` signatures, and mandatory verification of both signatures; prebuilt local `Init` and `Mathlib` `.olean`s remain in the local TCB under `lean --trust=0`, and preventing elaboration-time side effects inside `interface_files` relies on Glass-Box inspection, auditor review, or OS sandboxing while `mathlib_commit` relies on consumer manifest pinning). All measurements recorded in [`attestation-result.json`](attestation-result.json).
 
 ### Multi-Hop `Init` Chain & Erdős Problem 848 Measurements
 
+The three-package timings come from the hybrid-only [benchmark](attestation-result.json). The revised [848 portable run](erdos848-portable-result.json) uses the immutable release's actual kernel record. Archive and portable sizes below are serialized payloads; the consumer already has the pinned Lean/Mathlib base.
+
 | Experiment | Metric / Scope | Measured Value |
 |---|---|---:|
-| `Trees -> RoundTrip` (cold) | Small-iface `lean --trust=0` + Lean axiom audit (`ed25519+ml-dsa-65`) | 4.592 s |
-| `RoundTrip -> Payload` (cold / warm) | Small-iface `lean --trust=0` / local HMAC `attestation-receipt/v1` | 4.501 s / 0.021 s |
-| Erdős 848 full archive (avoided) | `30,638` `.olean`s (`32,249,316,999` B zip / `129,476,102,424` B unpacked) | **0 B downloaded** |
-| Erdős 848 portable package | `ProblemCore.lean` (`2,972` B) + hybrid attestation (`8,460` B) | **11,432 B** (`11.16 KiB`) |
-| Erdős 848 cold downstream admission | Compile `ProblemCore` + stub + Mathlib corollaries (`53.715 s`) + `audit_axioms.lean` & `NotaryPremise` scan (`14.149 s`); separate pre-admission `lake env` lookup `2.166 s` | 67.876 s |
+| `Trees -> RoundTrip` (cold) | Small-iface `lean --trust=0` + Lean axiom audit (`ed25519+ml-dsa-65`) | 11.639 s |
+| `RoundTrip -> Payload` (cold / warm) | Small-iface `lean --trust=0` / local HMAC `attestation-receipt/v1` | 4.665 s / 0.021 s |
+| Erdős 848 full archive (avoided) | `30,638` `.olean`s (`32,249,316,999` B zip / `129,476,102,424` B unpacked) | **0 B required by portable admission** |
+| Erdős 848 portable package | `ProblemCore.lean` (`2,972` B) + hybrid attestation (`8,461` B) | **11,433 B** (`11.16 KiB`) |
+| Erdős 848 cold downstream admission | Compile `ProblemCore` + stub + Mathlib corollaries (`61.512 s`) + `audit_axioms.lean` & `NotaryPremise` scan (`16.878 s`); separate pre-admission `lake env` lookup `2.003 s` | 78.405 s |
 | Erdős 848 warm unchanged reuse | Local HMAC `attestation-receipt/v1` verification | 0.011 s |
 | Erdős 848 audited axiom ledger | Both downstream corollaries (`erdos848_upper_card_bound`, `erdos848_N25_at_most_one`) | `[Classical.choice, NotaryPremise.erdos848_all_N, Quot.sound, propext]` |
+
+In the pinned archive manifest, 652 files under source-path prefix `lean4/Erdos848/GeneratedFiveMillionPrefixTrace/` contribute 3,870,076,176 compiled bytes (3.60 GiB unpacked). This is one family of evidence for the finite colouring check.
+
+The [archive audit](erdos848-archive-result.json) checks the same [corollary source](Examples/Erdos848Corollaries.lean) against the release endpoint. Both theorem ledgers contain precisely `Classical.choice`, `Quot.sound` and `propext`; the `NotaryPremise` dependency is discharged. The report records the common source hash and the number of verified archive modules.
 
 ### Portable-Attestation Hostile Checks
 
@@ -57,7 +63,7 @@ Verified via `python scripts/test_notary_attestation.py` against pinned `leanpro
 | Modify `ProblemCore.lean` by appending a single comment | Strict SHA-256 inventory check fails (`Small interface SHA-256 inventory mismatch`). |
 | Remove upstream auditor root while consuming multi-hop `RoundTrip` attestation | Recursive transitive verification fails (`Untrusted auditor key fingerprint`). |
 | Inject custom `axiom sneak_sorry` directly inside small interface `.lean` | `audit_axioms.lean` fails (`Small interface declaration ... introduces forbidden axiom(s)`). |
-| Downgrade attestation to classical `'ed25519'` under `require_pqc=True` | Anti-downgrade guard fails (`Post-quantum hybrid signature required, got 'ed25519'`). |
+| Downgrade attestation to classical `'ed25519'` | Rejected: portable attestations require both signatures. |
 | Corrupt a single byte of the `ML-DSA-65` lattice signature | OpenSSL `EVP_DigestVerify` fails (`Invalid ML-DSA-65 signature`). |
 | Corrupt a single byte of the companion `Ed25519` signature | Ed25519 verification fails (`Invalid auditor Ed25519 signature`). |
 

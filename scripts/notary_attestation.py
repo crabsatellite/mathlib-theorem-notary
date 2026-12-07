@@ -32,11 +32,9 @@ ATTESTATION_SCHEMA = 'theorem-notary/auditor-attestation/v1'
 ATTESTATION_PROFILE = 'theorem-notary/portable-attestation/v1'
 HYBRID_KEY_SCHEMA = 'theorem-notary/hybrid-auditor-key/v1'
 HYBRID_SCHEME = 'ed25519+ml-dsa-65'
-CLASSICAL_SCHEME = 'ed25519'
 HYBRID_KEY_DOMAIN = b'theorem-notary/auditor-key/ed25519+ml-dsa-65\x00'
 HYBRID_ED25519_DOMAIN = b'theorem-notary/auditor-attestation/v1/ed25519\x00'
 HYBRID_MLDSA65_DOMAIN = b'theorem-notary/auditor-attestation/v1/ml-dsa-65\x00'
-CLASSICAL_ED25519_DOMAIN = b'theorem-notary/auditor-attestation/v1\x00'
 RECEIPT_SCHEMA = 'theorem-notary/attestation-receipt/v1'
 RECEIPT_DOMAIN = b'theorem-notary/attestation-receipt/v1\x00'
 ALLOWED_STANDARD_AXIOMS = ('Classical.choice', 'Quot.sound', 'propext')
@@ -441,37 +439,20 @@ def _apply_owner_acl(path: Path) -> None:
 
 
 def compute_auditor_fingerprint(
-    ed25519_pub: bytes, pq_pub: bytes | None, signature_scheme: str
+    ed25519_pub: bytes, pq_pub: bytes, signature_scheme: str = HYBRID_SCHEME
 ) -> str:
-    """Compute SHA-256 auditor key fingerprint (composite for hybrid, raw for classical)."""
+    """Fingerprint the two keys that jointly identify a portable auditor."""
+    if signature_scheme != HYBRID_SCHEME:
+        raise NotaryError(f'Unsupported auditor signature_scheme: {signature_scheme!r}')
     if len(ed25519_pub) != ED25519_PUBLIC_KEY_BYTES:
         raise NotaryError('Auditor fingerprint requires 32-byte Ed25519 public key')
-    if signature_scheme == HYBRID_SCHEME:
-        if pq_pub is None or len(pq_pub) != MLDSA65_PUBLIC_KEY_BYTES:
-            raise NotaryError('Hybrid auditor fingerprint requires 1952-byte ML-DSA-65 public key')
-        return hashlib.sha256(HYBRID_KEY_DOMAIN + ed25519_pub + pq_pub).hexdigest()
-    if signature_scheme == CLASSICAL_SCHEME:
-        if pq_pub is not None:
-            raise NotaryError('Classical ed25519 scheme forbids pq_public_key')
-        return hashlib.sha256(ed25519_pub).hexdigest()
-    raise NotaryError(f'Unsupported auditor signature_scheme: {signature_scheme!r}')
+    if not isinstance(pq_pub, bytes) or len(pq_pub) != MLDSA65_PUBLIC_KEY_BYTES:
+        raise NotaryError('Hybrid auditor fingerprint requires 1952-byte ML-DSA-65 public key')
+    return hashlib.sha256(HYBRID_KEY_DOMAIN + ed25519_pub + pq_pub).hexdigest()
 
 
 def protected_auditor_key(path: Path, signature_scheme: str = HYBRID_SCHEME) -> dict:
-    """Create or load an ACL-protected auditor keypair (`ed25519+ml-dsa-65` by default)."""
-    if signature_scheme == CLASSICAL_SCHEME:
-        ed_key = protected_key(path, provider=True)
-        ed_pub = ed_key.public_key().public_bytes(
-            serialization.Encoding.Raw, serialization.PublicFormat.Raw
-        )
-        return {
-            'signature_scheme': CLASSICAL_SCHEME,
-            'ed25519_key': ed_key,
-            'ed25519_public': ed_pub,
-            'mldsa65_private': None,
-            'mldsa65_public': None,
-            'key_fingerprint': compute_auditor_fingerprint(ed_pub, None, CLASSICAL_SCHEME),
-        }
+    """Create or load the two keys required for a portable attestation."""
     if signature_scheme != HYBRID_SCHEME:
         raise NotaryError(f'Unsupported auditor signature_scheme: {signature_scheme!r}')
 
@@ -645,8 +626,9 @@ def sign_attestation(
     mathlib_commit: str | None = None,
     transitive_premises: list[dict] | None = None,
     signature_scheme: str = HYBRID_SCHEME,
+    kernel_replayed: bool = True,
 ) -> dict:
-    """Create and sign a portable auditor attestation (`ed25519+ml-dsa-65` default)."""
+    """Create and sign a portable auditor attestation (`ed25519+ml-dsa-65`)."""
     _validate_module_names(statement_modules)
     if (
         type(stub_module) is not str
@@ -678,31 +660,24 @@ def sign_attestation(
         'declarations': decls,
         'allowed_axioms': sorted(allowed_axioms),
         'transitive_premises': trans,
-        'kernel_replayed': True,
+        'kernel_replayed': kernel_replayed,
         'auditor': {
             'role': 'trusted-auditor',
             'display_name': auditor_name,
             'signature_scheme': signature_scheme,
             'public_key': base64.b64encode(ed_pub).decode('ascii'),
-            'pq_public_key': base64.b64encode(pq_pub).decode('ascii') if pq_pub is not None else None,
+            'pq_public_key': base64.b64encode(pq_pub).decode('ascii'),
             'key_fingerprint': fingerprint,
         },
     }
     encoded_core = canonical(core)
-    if signature_scheme == HYBRID_SCHEME:
-        ed_sig = ed_key.sign(HYBRID_ED25519_DOMAIN + encoded_core)
-        pq_sig = _get_mldsa65().sign(pq_priv, HYBRID_MLDSA65_DOMAIN + encoded_core)
-        pq_sig_b64: str | None = base64.b64encode(pq_sig).decode('ascii')
-    elif signature_scheme == CLASSICAL_SCHEME:
-        ed_sig = ed_key.sign(CLASSICAL_ED25519_DOMAIN + encoded_core)
-        pq_sig_b64 = None
-    else:
-        raise NotaryError(f'Unsupported auditor signature_scheme: {signature_scheme!r}')
+    ed_sig = ed_key.sign(HYBRID_ED25519_DOMAIN + encoded_core)
+    pq_sig = _get_mldsa65().sign(pq_priv, HYBRID_MLDSA65_DOMAIN + encoded_core)
     return {
         'attestation_id': digest_core(core, 'attestation'),
         'core': core,
         'signature': base64.b64encode(ed_sig).decode('ascii'),
-        'pq_signature': pq_sig_b64,
+        'pq_signature': base64.b64encode(pq_sig).decode('ascii'),
     }
 
 
@@ -718,8 +693,11 @@ def verify_attestation_envelope(
     attested_store: dict[str, tuple[dict, Path]] | None = None,
     _visited: set[str] | None = None,
     require_pqc: bool = True,
+    accepted_archive_records: frozenset[tuple[str, str]] = frozenset(),
 ) -> dict:
     """Cryptographically and policy-verify an attestation and return authorized premises + schemes."""
+    if require_pqc is not True:
+        raise NotaryError('Both auditor signatures are required for portable attestations')
     visited = set() if _visited is None else set(_visited)
     if type(att) is not dict or set(att) != {'attestation_id', 'core', 'signature', 'pq_signature'}:
         raise NotaryError('Unsupported attestation envelope fields')
@@ -759,7 +737,9 @@ def verify_attestation_envelope(
     ):
         raise NotaryError('Source bundle and replay digests must use sha256:<64 hex>')
     if core['kernel_replayed'] is not True:
-        raise NotaryError('Attestation missing full-archive kernel replay flag')
+        record = (core['source_bundle_id'], core['source_replay_digest'])
+        if core['kernel_replayed'] is not False or record not in accepted_archive_records:
+            raise NotaryError('Historical kernel record is outside the consumer policy')
     if att['attestation_id'] != digest_core(core, 'attestation'):
         raise NotaryError('Attestation digest mismatch')
     _validate_module_names(core['statement_modules'])
@@ -798,10 +778,8 @@ def verify_attestation_envelope(
     if auditor['role'] != 'trusted-auditor' or type(auditor['display_name']) is not str:
         raise NotaryError('Malformed auditor role or display name')
     scheme = auditor['signature_scheme']
-    if scheme not in (HYBRID_SCHEME, CLASSICAL_SCHEME):
-        raise NotaryError(f'Unsupported auditor signature_scheme: {scheme!r}')
-    if require_pqc and scheme != HYBRID_SCHEME:
-        raise NotaryError(f'Post-quantum hybrid signature required, got {scheme!r}')
+    if scheme != HYBRID_SCHEME:
+        raise NotaryError(f'Portable attestation requires both signatures, got {scheme!r}')
 
     ed_pub = _decode_canonical_b64(auditor['public_key'], 'auditor public_key')
     ed_sig = _decode_canonical_b64(att['signature'], 'attestation signature')
@@ -809,37 +787,22 @@ def verify_attestation_envelope(
         raise NotaryError('Invalid Ed25519 public key or signature length')
 
     encoded_core = canonical(core)
-    if scheme == HYBRID_SCHEME:
-        if auditor['pq_public_key'] is None or att['pq_signature'] is None:
-            raise NotaryError('Hybrid attestation missing ML-DSA-65 public key or signature')
-        pq_pub = _decode_canonical_b64(auditor['pq_public_key'], 'auditor pq_public_key')
-        pq_sig = _decode_canonical_b64(att['pq_signature'], 'attestation pq_signature')
-        fingerprint = compute_auditor_fingerprint(ed_pub, pq_pub, HYBRID_SCHEME)
-        if auditor['key_fingerprint'] != fingerprint:
-            raise NotaryError('Auditor public_key fingerprint mismatch')
-        if fingerprint not in trusted_auditors:
-            raise NotaryError(f'Untrusted auditor key fingerprint: {fingerprint}')
-        try:
-            Ed25519PublicKey.from_public_bytes(ed_pub).verify(
-                ed_sig, HYBRID_ED25519_DOMAIN + encoded_core
-            )
-        except InvalidSignature as exc:
-            raise NotaryError('Invalid auditor Ed25519 signature') from exc
-        _get_mldsa65().verify(pq_pub, pq_sig, HYBRID_MLDSA65_DOMAIN + encoded_core)
-    else:
-        if auditor['pq_public_key'] is not None or att['pq_signature'] is not None:
-            raise NotaryError('Classical ed25519 attestation cannot carry ML-DSA-65 fields')
-        fingerprint = compute_auditor_fingerprint(ed_pub, None, CLASSICAL_SCHEME)
-        if auditor['key_fingerprint'] != fingerprint:
-            raise NotaryError('Auditor public_key fingerprint mismatch')
-        if fingerprint not in trusted_auditors:
-            raise NotaryError(f'Untrusted auditor key fingerprint: {fingerprint}')
-        try:
-            Ed25519PublicKey.from_public_bytes(ed_pub).verify(
-                ed_sig, CLASSICAL_ED25519_DOMAIN + encoded_core
-            )
-        except InvalidSignature as exc:
-            raise NotaryError('Invalid auditor Ed25519 signature') from exc
+    if auditor['pq_public_key'] is None or att['pq_signature'] is None:
+        raise NotaryError('Hybrid attestation missing ML-DSA-65 public key or signature')
+    pq_pub = _decode_canonical_b64(auditor['pq_public_key'], 'auditor pq_public_key')
+    pq_sig = _decode_canonical_b64(att['pq_signature'], 'attestation pq_signature')
+    fingerprint = compute_auditor_fingerprint(ed_pub, pq_pub, HYBRID_SCHEME)
+    if auditor['key_fingerprint'] != fingerprint:
+        raise NotaryError('Auditor public_key fingerprint mismatch')
+    if fingerprint not in trusted_auditors:
+        raise NotaryError(f'Untrusted auditor key fingerprint: {fingerprint}')
+    try:
+        Ed25519PublicKey.from_public_bytes(ed_pub).verify(
+            ed_sig, HYBRID_ED25519_DOMAIN + encoded_core
+        )
+    except InvalidSignature as exc:
+        raise NotaryError('Invalid auditor Ed25519 signature') from exc
+    _get_mldsa65().verify(pq_pub, pq_sig, HYBRID_MLDSA65_DOMAIN + encoded_core)
 
     # Strict interface file inventory check (only declared Lean interface files, exact SHA-256)
     declared_files = core['interface_files']
@@ -890,6 +853,7 @@ def verify_attestation_envelope(
             store,
             visited,
             require_pqc=require_pqc,
+            accepted_archive_records=accepted_archive_records,
         )
         if dep['premise_name'] not in sub_auth['direct_premises']:
             raise NotaryError(
@@ -949,8 +913,11 @@ def compile_and_audit_downstream(
     attested_store: dict[str, tuple[dict, Path]] | None = None,
     include_mathlib: bool = False,
     require_pqc: bool = True,
+    accepted_archive_records: frozenset[tuple[str, str]] = frozenset(),
 ) -> dict:
     """Verify attestations, compile small interfaces + stubs + downstream with `--trust=0`, and audit axioms."""
+    if require_pqc is not True:
+        raise NotaryError('Both auditor signatures are required for portable attestations')
     if not attestations:
         raise NotaryError('At least one verified attestation is required')
     if not policy_axioms <= set(ALLOWED_STANDARD_AXIOMS):
@@ -1015,6 +982,7 @@ def compile_and_audit_downstream(
             policy_axioms,
             store,
             require_pqc=require_pqc,
+            accepted_archive_records=accepted_archive_records,
         )
         authorized_premises |= res['direct_premises']
         _stage_transitive_interfaces(att, iface_dir)
@@ -1174,7 +1142,7 @@ def _collect_attestation_schemes(
         visited.add(aid)
         core = att_obj['core']
         scheme = core['auditor']['signature_scheme']
-        if scheme not in (HYBRID_SCHEME, CLASSICAL_SCHEME):
+        if scheme != HYBRID_SCHEME:
             raise NotaryError(f'Unsupported auditor signature_scheme: {scheme!r}')
         schemes.add(scheme)
         for dep in core['transitive_premises']:
@@ -1206,6 +1174,8 @@ def issue_attestation_receipt(
     require_pqc: bool = True,
 ) -> dict:
     """Sign a local HMAC-SHA256 consumer receipt after a clean small-interface admission."""
+    if require_pqc is not True:
+        raise NotaryError('Both auditor signatures are required for portable attestations')
     if not attestations:
         raise NotaryError('Attestation receipt requires at least one attestation')
     if not policy_axioms <= set(ALLOWED_STANDARD_AXIOMS):
@@ -1224,14 +1194,12 @@ def issue_attestation_receipt(
 
     key = protected_key(host_key_path, provider=False)
     schemes = [att['core']['auditor']['signature_scheme'] for att, _ in attestations]
-    all_schemes = _collect_attestation_schemes(attestations, attested_store)
-    if require_pqc and (any(s != HYBRID_SCHEME for s in schemes) or all_schemes != {HYBRID_SCHEME}):
-        raise NotaryError('Cannot issue PQC receipt for non-hybrid direct or transitive attestation')
+    _collect_attestation_schemes(attestations, attested_store)
     state = {
         'schema': RECEIPT_SCHEMA,
         'profile': ATTESTATION_PROFILE,
         'toolchain': TOOLCHAIN,
-        'require_pqc': require_pqc,
+        'require_pqc': True,  # Fixed field in authenticated v1 receipts.
         'signature_schemes': schemes,
         'attestation_ids': [att['attestation_id'] for att, _ in attestations],
         'interface_inventories': [att['core']['interface_files'] for att, _ in attestations],
@@ -1258,8 +1226,11 @@ def verify_receipt_reuse(
     host_key_path: Path,
     attested_store: dict[str, tuple[dict, Path]] | None = None,
     require_pqc: bool = True,
+    accepted_archive_records: frozenset[tuple[str, str]] = frozenset(),
 ) -> dict:
     """Fast local reuse check after confirming zero drift across attestations, interfaces, and outputs."""
+    if require_pqc is not True:
+        raise NotaryError('Both auditor signatures are required for portable attestations')
     if not attestations:
         raise NotaryError('Attestation reuse requires at least one attestation')
     if not policy_axioms <= set(ALLOWED_STANDARD_AXIOMS):
@@ -1301,7 +1272,7 @@ def verify_receipt_reuse(
         or state['toolchain'] != TOOLCHAIN
     ):
         raise NotaryError('Receipt schema, profile, or toolchain mismatch')
-    if require_pqc and state['require_pqc'] is not True:
+    if state['require_pqc'] is not True:
         raise NotaryError('Receipt was not issued under require_pqc=True')
     if state['policy_axioms'] != sorted(policy_axioms):
         raise NotaryError('Receipt policy axioms drifted')
@@ -1318,7 +1289,7 @@ def verify_receipt_reuse(
     live_schemes = [att['core']['auditor']['signature_scheme'] for att, _ in attestations]
     if state['signature_schemes'] != live_schemes:
         raise NotaryError('Receipt signature_schemes mismatch')
-    if require_pqc and any(s != HYBRID_SCHEME for s in state['signature_schemes']):
+    if any(s != HYBRID_SCHEME for s in state['signature_schemes']):
         raise NotaryError('Receipt includes non-hybrid signature scheme under require_pqc=True')
     if state['interface_inventories'] != [att['core']['interface_files'] for att, _ in attestations]:
         raise NotaryError('Receipt interface_inventories mismatch')
@@ -1332,6 +1303,7 @@ def verify_receipt_reuse(
             policy_axioms,
             store,
             require_pqc=require_pqc,
+            accepted_archive_records=accepted_archive_records,
         )['direct_premises']
     if state['authorized_premises'] != sorted(authorized):
         raise NotaryError('Authorized premise closure changed')

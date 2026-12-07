@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "receipt_id": "notary-erdos848-portable-corollaries",
+  "trust_mode": "deterministic-command",
+  "attestation_class": "current-only",
+  "receipt_path": ".notary/receipts/erdos848-portable-corollaries.json",
+  "bind_git_head": true,
+  "input_globs": [
+    "Notary/erdos848-portable.policy.json",
+    "scripts/notary_erdos848_handoff.py",
+    "scripts/notary_attestation.py",
+    "scripts/notary_protocol.py",
+    "scripts/theorem_notary.py",
+    "scripts/notary_fetch.py",
+    "Notary/Examples/Erdos848Interface/Erdos848/ProblemCore.lean",
+    "Notary/Examples/Erdos848Corollaries.lean",
+    "Notary/erdos848.component.json",
+    "lean-toolchain",
+    "lake-manifest.json",
+    "lakefile.lean",
+    ".notary/host-runtime.json",
+    ".notary/ERDOS848_OLEAN_CACHE_MANIFEST.json",
+    ".notary/public-evidence/proof-state.json",
+    ".notary/public-evidence/PUBLICATION_MANIFEST.json",
+    ".lake/build/lib/lean/**/*.olean",
+    ".lake/packages/*/.lake/build/lib/lean/**/*.olean"
+  ],
+  "exclude_globs": [],
+  "archive_evidence": [
+    {
+      "uri": "https://github.com/crabsatellite/erdos-848-squarefree-product/releases/download/v1.0.5-kernel/ERDOS848_OLEAN_CACHE_MANIFEST.json",
+      "sha256": "3cbde25db4c5eac8209dd428cc5d95eab648766023db87418c8ea8c66353c527"
+    }
+  ],
+  "command": {
+    "argv": [
+      "python",
+      "-B",
+      "scripts/notary_erdos848_handoff.py",
+      "portable"
+    ],
+    "cwd": ".",
+    "required_output_tokens": [
+      "erdos848_portable=passed"
+    ],
+    "forbidden_output_tokens": [
+      "Traceback",
+      "declaration uses 'sorry'"
+    ]
+  }
+}

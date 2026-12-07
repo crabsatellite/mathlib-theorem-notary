@@ -19,7 +19,6 @@ if str(SCRIPTS_DIR) not in sys.path:
 from notary_attestation import (  # noqa: E402
     ATTESTATION_PROFILE,
     ATTESTATION_SCHEMA,
-    CLASSICAL_SCHEME,
     ED25519_PUBLIC_KEY_BYTES,
     ED25519_SIGNATURE_BYTES,
     HYBRID_SCHEME,
@@ -36,6 +35,7 @@ from notary_attestation import (  # noqa: E402
     verify_attestation_envelope,
     verify_receipt_reuse,
 )
+from notary_erdos848_handoff import COROLLARIES, archive_selection, sign_archive_interface
 from notary_fetch import sha256  # noqa: E402
 from notary_protocol import protected_key, sign_declaration  # noqa: E402
 from theorem_notary import (  # noqa: E402
@@ -123,27 +123,7 @@ theorem frameSize_correct (tree : Tree α) : frameSize tree = tree.leaves + 4 :=
 end NotaryApplication
 """
 
-ERDOS_CONSUMER_SRC = """import Erdos848.ProblemCore
-import NotaryPremise.Erdos848Stub
-
-namespace Erdos848Consumer
-
-/-- Re-package the attested universal bound via `OriginalA7`. -/
-theorem erdos848_upper_card_bound (N : ℕ) (A : Finset ℕ)
-    (hA : A ⊆ Finset.Icc 1 N) (hprop : Erdos848.NonSquarefreeProductProp A) :
-    A.card ≤ (Erdos848.OriginalA7 N).card := by
-  exact NotaryPremise.erdos848_all_N N A hA hprop
-
-/-- Concrete interval consequence at `N = 25` compiled with `lean --trust=0` without downloading proofs. -/
-theorem erdos848_N25_at_most_one (A : Finset ℕ)
-    (hA : A ⊆ Finset.Icc 1 25) (hprop : Erdos848.NonSquarefreeProductProp A) :
-    A.card ≤ 1 := by
-  have h := NotaryPremise.erdos848_all_N 25 A hA hprop
-  have h7 : ((Finset.Icc 1 25).filter fun n => n % 25 = 7).card = 1 := by decide
-  omega
-
-end Erdos848Consumer
-"""
+ERDOS_CONSUMER_SRC = COROLLARIES.read_text(encoding='utf-8')
 
 
 def _expect_notary_error(label: str, fn) -> str:
@@ -164,14 +144,12 @@ def main() -> None:
         auditor1_key_path = root / 'keys' / 'auditor1.hybrid.json'
         auditor2_key_path = root / 'keys' / 'auditor2.hybrid.json'
         rogue_key_path = root / 'keys' / 'rogue.hybrid.json'
-        classical_auditor_key_path = root / 'keys' / 'classical_auditor.pem'
         classical_provider_key_path = root / 'keys' / 'classical_provider.pem'
         host_key_path = root / 'keys' / 'consumer-hmac.key'
 
         protected_auditor_key(auditor1_key_path, signature_scheme=HYBRID_SCHEME)
         protected_auditor_key(auditor2_key_path, signature_scheme=HYBRID_SCHEME)
         protected_auditor_key(rogue_key_path, signature_scheme=HYBRID_SCHEME)
-        protected_auditor_key(classical_auditor_key_path, signature_scheme=CLASSICAL_SCHEME)
         protected_key(classical_provider_key_path, provider=True)
         protected_key(host_key_path, provider=False)
 
@@ -359,33 +337,8 @@ def main() -> None:
         problem_core_sha = sha256(erdos_iface / PROBLEM_CORE_REL)
         assert problem_core_bytes == 2972
 
-        att_erdos = sign_attestation(
-            interface_dir=erdos_iface,
-            interface_files=[PROBLEM_CORE_REL],
-            statement_modules=['Erdos848.ProblemCore'],
-            declarations=[
-                {
-                    'declaration': ENDPOINT,
-                    'premise_name': 'NotaryPremise.erdos848_all_N',
-                    'signature': '∀ N : ℕ, Erdos848.OriginalProblem848Statement N',
-                    'universe_params': [],
-                }
-            ],
-            source_bundle_id=erdos_bundle_id,
-            source_replay_digest=digest_core(
-                {
-                    'archive_manifest_sha256': ARCHIVE_MANIFEST_HASH,
-                    'release_commit': RELEASE_COMMIT,
-                    'declaration': ENDPOINT,
-                },
-                'replay',
-            ),
-            allowed_axioms=['Classical.choice', 'Quot.sound', 'propext'],
-            auditor_key_path=auditor1_key_path,
-            auditor_name='Upstream Mathlib Auditor',
-            stub_module='NotaryPremise.Erdos848Stub',
-            mathlib_commit=MATHLIB_COMMIT,
-        )
+        att_erdos = sign_archive_interface(erdos_iface, auditor1_key_path)
+        archive_records = archive_selection(erdos_component)
         att_erdos_bytes = len(json.dumps(att_erdos, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
 
         erdos_consumer_src = root / 'src_erdos' / 'Erdos848Consumer' / 'DownstreamCorollaries.lean'
@@ -403,6 +356,7 @@ def main() -> None:
                 'Erdos848Consumer.erdos848_upper_card_bound',
                 'Erdos848Consumer.erdos848_N25_at_most_one',
             ],
+            accepted_archive_records=archive_records,
             trusted_auditors=trusted_auditors,
             policy_axioms=standard_policy,
             work_dir=erdos_work,
@@ -437,6 +391,7 @@ def main() -> None:
                 'Erdos848Consumer.erdos848_N25_at_most_one',
             ],
             work_dir=erdos_work,
+            accepted_archive_records=archive_records,
             trusted_auditors=trusted_auditors,
             policy_axioms=standard_policy,
             host_key_path=host_key_path,
@@ -450,7 +405,7 @@ def main() -> None:
         )
 
         # ------------------------------------------------------------------
-        # 3. Hostile security tests (all 9 must fail closed) & classical opt-in check
+        # 3. Hostile security tests (all 9 must fail closed)
         # ------------------------------------------------------------------
         rogue_provider_key = protected_key(classical_provider_key_path, provider=True)
         credit_as_att = sign_declaration({'component_id': erdos_bundle_id}, rogue_provider_key, 'Provider')
@@ -504,9 +459,14 @@ def main() -> None:
         shutil.copytree(erdos_iface, tampered_iface)
         core_path = tampered_iface / PROBLEM_CORE_REL
         core_path.write_text(core_path.read_text(encoding='utf-8') + '\n-- tampered\n', encoding='utf-8')
+        issuer_error = _expect_notary_error(
+            'changed_original_interface_at_issuance',
+            lambda: sign_archive_interface(tampered_iface, auditor1_key_path),
+        )
+        assert 'archived ProblemCore source' in issuer_error
         err4 = _expect_notary_error(
             'tampered_small_interface',
-            lambda: verify_attestation_envelope(att_erdos, tampered_iface, trusted_auditors, standard_policy),
+            lambda: verify_attestation_envelope(att_erdos, tampered_iface, trusted_auditors, standard_policy, accepted_archive_records=archive_records),
         )
 
         # Uncovered transitive premise: att_roundtrip omitting att_trees while RoundTrip uses it,
@@ -581,56 +541,25 @@ def main() -> None:
             ),
         )
 
-        # Opt-in classical compatibility succeeds ONLY when require_pqc=False, and fails default require_pqc=True
-        classical_att = sign_attestation(
-            interface_dir=erdos_iface,
-            interface_files=[PROBLEM_CORE_REL],
-            statement_modules=['Erdos848.ProblemCore'],
-            declarations=att_erdos['core']['declarations'],
-            source_bundle_id=erdos_bundle_id,
-            source_replay_digest=att_erdos['core']['source_replay_digest'],
-            allowed_axioms=['Classical.choice', 'Quot.sound', 'propext'],
-            auditor_key_path=classical_auditor_key_path,
-            auditor_name='Classical Opt-In Auditor',
-            stub_module='NotaryPremise.Erdos848Stub',
-            mathlib_commit=MATHLIB_COMMIT,
-            signature_scheme=CLASSICAL_SCHEME,
-        )
-        trusted_with_classical = trusted_auditors | {classical_att['core']['auditor']['key_fingerprint']}
-        optin_ok = verify_attestation_envelope(
-            classical_att,
-            erdos_iface,
-            trusted_with_classical,
-            standard_policy,
-            require_pqc=False,
-        )
-        assert optin_ok['signature_schemes'] == {CLASSICAL_SCHEME}
-
+        # Only the hybrid auditor format is admitted, including within a dependency.
+        single_scheme = 'ed25519'
+        legacy = json.loads(json.dumps(att_trees))
+        legacy['core']['auditor']['signature_scheme'] = single_scheme
+        legacy['core']['auditor']['pq_public_key'] = None
+        legacy['pq_signature'] = None
+        legacy['attestation_id'] = digest_core(legacy['core'], 'attestation')
         err7 = _expect_notary_error(
             'classical_downgrade_rejected',
-            lambda: verify_attestation_envelope(
-                classical_att,
-                erdos_iface,
-                trusted_with_classical,
-                standard_policy,
-                require_pqc=True,
-            ),
+            lambda: verify_attestation_envelope(legacy, trees_iface, trusted_auditors, standard_policy),
         )
-        # Stripping pq_signature from a hybrid envelope must also fail closed even if require_pqc=False
-        stripped_hybrid = json.loads(json.dumps(att_erdos))
-        stripped_hybrid['core']['auditor']['signature_scheme'] = CLASSICAL_SCHEME
-        stripped_hybrid['core']['auditor']['pq_public_key'] = None
-        stripped_hybrid['pq_signature'] = None
-        _expect_notary_error(
-            'stripped_hybrid_rejected',
-            lambda: verify_attestation_envelope(
-                stripped_hybrid,
-                erdos_iface,
-                trusted_auditors,
-                standard_policy,
-                require_pqc=False,
-            ),
-        )
+        assert 'requires both signatures' in err7
+        _expect_notary_error('single_key_issuance_rejected',
+            lambda: protected_auditor_key(root / 'retired-format.pem', signature_scheme=single_scheme))
+        _expect_notary_error('single_scheme_switch_rejected',
+            lambda: verify_attestation_envelope(att_trees, trees_iface, trusted_auditors, standard_policy, require_pqc=False))
+        missing_signature = dict(att_trees, pq_signature=None)
+        _expect_notary_error('missing_hybrid_signature',
+            lambda: verify_attestation_envelope(missing_signature, trees_iface, trusted_auditors, standard_policy))
 
         # Corrupt 1 byte of ML-DSA-65 signature while keeping valid Ed25519 signature
         corrupt_pq = json.loads(json.dumps(att_erdos))
@@ -644,6 +573,7 @@ def main() -> None:
                 erdos_iface,
                 trusted_auditors,
                 standard_policy,
+                accepted_archive_records=archive_records,
             ),
         )
 
@@ -659,90 +589,7 @@ def main() -> None:
                 erdos_iface,
                 trusted_auditors,
                 standard_policy,
-            ),
-        )
-
-        # Opt-in classical receipt works under require_pqc=False, rejected under require_pqc=True
-        classical_trees_key_path = root / 'keys' / 'classical_trees_auditor.json'
-        classical_trees_kp = protected_auditor_key(classical_trees_key_path, signature_scheme=CLASSICAL_SCHEME)
-        classical_trees_att = sign_attestation(
-            interface_dir=trees_iface,
-            interface_files=[f['path'] for f in att_trees['core']['interface_files']],
-            statement_modules=att_trees['core']['statement_modules'],
-            declarations=att_trees['core']['declarations'],
-            source_bundle_id=att_trees['core']['source_bundle_id'],
-            source_replay_digest=att_trees['core']['source_replay_digest'],
-            allowed_axioms=[],
-            auditor_key_path=classical_trees_key_path,
-            auditor_name='Classical Trees Auditor',
-            stub_module='NotaryPremise.TreesStub',
-            signature_scheme=CLASSICAL_SCHEME,
-        )
-        trusted_classical_trees = trusted_auditors | {classical_trees_kp['key_fingerprint']}
-        classical_rt_work = root / 'work_classical_rt'
-        classical_rt_targets = [
-            'NotaryConsumer.roundTrip_correct',
-            'NotaryConsumer.roundTrip_leaves',
-        ]
-        classical_rt_report = compile_and_audit_downstream(
-            attestations=[(classical_trees_att, trees_iface)],
-            downstream_modules=[
-                (
-                    'NotaryConsumer.RoundTripInterface',
-                    roundtrip_iface_local,
-                    'NotaryConsumer/RoundTripInterface.lean',
-                ),
-                (
-                    'NotaryConsumer.RoundTripCheck',
-                    roundtrip_src,
-                    'NotaryConsumer/RoundTripCheck.lean',
-                ),
-            ],
-            target_declarations=classical_rt_targets,
-            trusted_auditors=trusted_classical_trees,
-            policy_axioms=standard_policy,
-            work_dir=classical_rt_work,
-            include_mathlib=False,
-            require_pqc=False,
-        )
-        classical_receipt = issue_attestation_receipt(
-            attestations=[(classical_trees_att, trees_iface)],
-            report=classical_rt_report,
-            policy_axioms=standard_policy,
-            target_declarations=classical_rt_targets,
-            host_key_path=host_key_path,
-            require_pqc=False,
-        )
-        classical_reuse = verify_receipt_reuse(
-            receipt=classical_receipt,
-            attestations=[(classical_trees_att, trees_iface)],
-            downstream_files=[
-                (roundtrip_iface_local, 'NotaryConsumer/RoundTripInterface.lean'),
-                (roundtrip_src, 'NotaryConsumer/RoundTripCheck.lean'),
-            ],
-            target_declarations=classical_rt_targets,
-            work_dir=classical_rt_work,
-            trusted_auditors=trusted_classical_trees,
-            policy_axioms=standard_policy,
-            host_key_path=host_key_path,
-            require_pqc=False,
-        )
-        assert classical_reuse['reused'] is True
-        _expect_notary_error(
-            'classical_receipt_reuse_under_pqc',
-            lambda: verify_receipt_reuse(
-                receipt=classical_receipt,
-                attestations=[(classical_trees_att, trees_iface)],
-                downstream_files=[
-                    (roundtrip_iface_local, 'NotaryConsumer/RoundTripInterface.lean'),
-                    (roundtrip_src, 'NotaryConsumer/RoundTripCheck.lean'),
-                ],
-                target_declarations=classical_rt_targets,
-                work_dir=classical_rt_work,
-                trusted_auditors=trusted_classical_trees,
-                policy_axioms=standard_policy,
-                host_key_path=host_key_path,
-                require_pqc=True,
+                accepted_archive_records=archive_records,
             ),
         )
 
@@ -839,7 +686,7 @@ def main() -> None:
         host_key_bytes = protected_key(host_key_path, provider=False)
         swapped_scheme_receipt = json.loads(json.dumps(payload_receipt))
         swapped_scheme_receipt['state']['signature_schemes'] = [
-            CLASSICAL_SCHEME for _ in swapped_scheme_receipt['state']['signature_schemes']
+            single_scheme for _ in swapped_scheme_receipt['state']['signature_schemes']
         ]
         swapped_scheme_receipt['mac'] = hmac.new(
             host_key_bytes, RECEIPT_DOMAIN + canonical(swapped_scheme_receipt['state']), hashlib.sha256
@@ -955,6 +802,7 @@ def main() -> None:
                     ),
                 ],
                 target_declarations=['evil_shadow'],
+                accepted_archive_records=archive_records,
                 trusted_auditors=trusted_auditors,
                 policy_axioms=standard_policy,
                 work_dir=root / 'work_shadow_stdlib',
@@ -963,101 +811,28 @@ def main() -> None:
         )
         assert 'shadows trusted search path' in shadow_err
 
-        # Transitive classical downgrade detection
-        hybrid_over_classical_att = sign_attestation(
-            interface_dir=roundtrip_iface,
-            interface_files=['NotaryConsumer/RoundTripInterface.lean'],
+        # An acceptable direct signature cannot promote a single-signed ancestor.
+        hybrid_parent = sign_attestation(
+            interface_dir=roundtrip_iface, interface_files=['NotaryConsumer/RoundTripInterface.lean'],
             statement_modules=['NotaryConsumer.RoundTripInterface'],
             declarations=att_roundtrip['core']['declarations'],
             source_bundle_id=att_roundtrip['core']['source_bundle_id'],
-            source_replay_digest=att_roundtrip['core']['source_replay_digest'],
-            allowed_axioms=[],
-            auditor_key_path=auditor2_key_path,
-            auditor_name='Hybrid Over Classical Transitive Auditor',
+            source_replay_digest=att_roundtrip['core']['source_replay_digest'], allowed_axioms=[],
+            auditor_key_path=auditor2_key_path, auditor_name='RoundTrip Auditor',
             stub_module='NotaryPremise.RoundTripStub',
-            transitive_premises=[
-                {
-                    'attestation_id': classical_trees_att['attestation_id'],
-                    'premise_name': 'NotaryPremise.trees_mirror_twice',
-                },
-                {
-                    'attestation_id': classical_trees_att['attestation_id'],
-                    'premise_name': 'NotaryPremise.trees_leaves_mirror',
-                },
-            ],
-            signature_scheme=HYBRID_SCHEME,
+            transitive_premises=[{'attestation_id': legacy['attestation_id'],
+                                  'premise_name': 'NotaryPremise.trees_mirror_twice'}],
         )
-        trans_downgrade_store = dict(attested_store)
-        trans_downgrade_store[classical_trees_att['attestation_id']] = (classical_trees_att, trees_iface)
-        verify_attestation_envelope(
-            hybrid_over_classical_att,
-            roundtrip_iface,
-            trusted_classical_trees,
-            standard_policy,
-            attested_store=trans_downgrade_store,
-            require_pqc=False,
-        )
-        _expect_notary_error(
-            'transitive_classical_downgrade_envelope',
-            lambda: verify_attestation_envelope(
-                hybrid_over_classical_att,
-                roundtrip_iface,
-                trusted_classical_trees,
-                standard_policy,
-                attested_store=trans_downgrade_store,
-                require_pqc=True,
-            ),
-        )
-        trans_downgrade_work = root / 'work_trans_downgrade'
-        trans_downgrade_report = compile_and_audit_downstream(
-            attestations=[(hybrid_over_classical_att, roundtrip_iface)],
-            downstream_modules=[
-                (
-                    'NotaryApplication.PayloadCheck',
-                    payload_src,
-                    'NotaryApplication/PayloadCheck.lean',
-                ),
-            ],
-            target_declarations=payload_targets,
-            trusted_auditors=trusted_classical_trees,
-            policy_axioms=standard_policy,
-            work_dir=trans_downgrade_work,
-            attested_store=trans_downgrade_store,
-            include_mathlib=False,
-            require_pqc=False,
-        )
-        _expect_notary_error(
-            'transitive_classical_downgrade_downstream',
-            lambda: compile_and_audit_downstream(
-                attestations=[(hybrid_over_classical_att, roundtrip_iface)],
-                downstream_modules=[
-                    (
-                        'NotaryApplication.PayloadCheck',
-                        payload_src,
-                        'NotaryApplication/PayloadCheck.lean',
-                    ),
-                ],
-                target_declarations=payload_targets,
-                trusted_auditors=trusted_classical_trees,
-                policy_axioms=standard_policy,
-                work_dir=root / 'work_trans_downgrade_pqc',
-                attested_store=trans_downgrade_store,
-                include_mathlib=False,
-                require_pqc=True,
-            ),
-        )
-        _expect_notary_error(
-            'transitive_classical_downgrade_receipt',
-            lambda: issue_attestation_receipt(
-                attestations=[(hybrid_over_classical_att, roundtrip_iface)],
-                report=trans_downgrade_report,
-                policy_axioms=standard_policy,
-                target_declarations=payload_targets,
-                host_key_path=host_key_path,
-                attested_store=trans_downgrade_store,
-                require_pqc=True,
-            ),
-        )
+        inherited = {legacy['attestation_id']: (legacy, trees_iface)}
+        inherited_error = _expect_notary_error('single_scheme_ancestor',
+            lambda: verify_attestation_envelope(hybrid_parent, roundtrip_iface, trusted_auditors,
+                                                standard_policy, attested_store=inherited))
+        assert 'requires both signatures' in inherited_error
+        _expect_notary_error('single_scheme_ancestor_receipt',
+            lambda: issue_attestation_receipt(attestations=[(hybrid_parent, roundtrip_iface)],
+                                              report=payload_report, target_declarations=payload_targets,
+                                              policy_axioms=standard_policy, host_key_path=host_key_path,
+                                              attested_store=inherited))
 
         # Downstream path / module overwrite protections
         _expect_notary_error(
@@ -1129,7 +904,7 @@ def main() -> None:
             'profile': ATTESTATION_PROFILE,
             'attestation_schema': ATTESTATION_SCHEMA,
             'signature_scheme': HYBRID_SCHEME,
-            'require_pqc_default': True,
+            'dual_signatures_required': True,
             'ed25519_public_key_bytes': ED25519_PUBLIC_KEY_BYTES,
             'ed25519_signature_bytes': ED25519_SIGNATURE_BYTES,
             'mldsa65_public_key_bytes': MLDSA65_PUBLIC_KEY_BYTES,
