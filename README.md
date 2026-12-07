@@ -6,6 +6,16 @@ Theorem Notary lets you develop against a small, signed theorem interface and ch
 
 For Problem 848, a project with compatible prebuilt Mathlib needed just **11,433 bytes** for the statement file and signed record. At release, we linked the **same downstream Lean file** to the original theorem. Both corollaries compiled unchanged, and Lean reported only `propext`, `Classical.choice`, and `Quot.sound`. [Development check](Notary/erdos848-portable-result.json) · [Release check](Notary/erdos848-archive-result.json)
 
+## Where to start
+
+This repository is a fork of [leanprover-community/mathlib4](https://github.com/leanprover-community/mathlib4). It retains the upstream library tree so the large Erdős 848 example can run against the pinned Mathlib revision. The Theorem Notary protocol and documentation are in [`Notary/`](Notary), and the runners are in [`scripts/`](scripts). The fork's base revision is recorded in the setup instructions below.
+
+1. [Run the small three-project example](Notary/REFERENCE.md) to see one Lean project publish checked theorems and two downstream projects build on them. It uses the pinned Lean toolchain and does not need Mathlib or the Erdős 848 archive.
+2. [Read the protocol and validation guide](Notary/VALIDATION.md) for the signed-interface and full-archive modes, including how the 848 example uses the same downstream source in both modes.
+3. [Cite the paper and the exact implementation](CITATION.md). Alex Chengyu Li developed Theorem Notary. The [`notary-paper-v6`](https://github.com/crabsatellite/mathlib-theorem-notary/tree/notary-paper-v6) tag identifies the code for the paper's experiments.
+
+For the motivating example, see [Reusing Lean theorems across repositories without downloading the proof archive](https://crabresearch.com/research/reuse-lean-theorems-across-repositories?lang=en).
+
 ## The Verification-Cost Problem
 
 Today, Lean tools cover complementary pieces of single-project verification:
