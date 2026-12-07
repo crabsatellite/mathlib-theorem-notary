@@ -4,7 +4,7 @@ This repository validates both profiles against real `lean --trust=0` executions
 
 ## 1. Strict Level 3 Replay & Level 2a Reuse (`theorem-notary/lean-4.30-fresh/v1`)
 
-Verified via `python scripts/test_notary_profile.py` (20 tests spanning 15 `attacks_rejected` checks in [`reference-result.json`](reference-result.json)), [reference runner](../scripts/notary_reference_experiment.py), [overlap probe](../scripts/notary_overlap_probe.py), and [dependency probe](../scripts/notary_dependency_probe.py). Note: fresh admission (`64.751 s`) replays the full transitive `Init` stdlib closure (`63.276 s` inside the kernel) instead of trusting prebuilt `Init` `.olean`s as cold `lake build` (`1.841 s`) does.
+Verified via `python scripts/test_notary_profile.py` (20 tests spanning 15 `attacks_rejected` checks in [`reference-result.json`](reference-result.json)), [reference runner](../scripts/notary_reference_experiment.py), [overlap probe](../scripts/notary_overlap_probe.py), and [dependency probe](../scripts/notary_dependency_probe.py). Note: fresh consumer admission (`64.751 s`) replays the full transitive `Init` stdlib closure (consistent with `63.276 s` `publisher.kernel_ms` out of `73.426 s` total in the publisher replay) instead of trusting prebuilt `Init` `.olean`s as cold `lake build` (`1.841 s`) does.
 
 ### Observed Timings (`Trees -> RoundTrip -> Payload`, [`reference-result.json`](reference-result.json))
 
