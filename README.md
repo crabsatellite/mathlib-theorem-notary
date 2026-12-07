@@ -16,13 +16,13 @@ What breaks across independent project handoffs is **cross-project reuse cost**:
 Theorem Notary separates **check-once Level 3 kernel replay** from **reuse-fast Level 2 consumption**:
 - **Level 3 (`Verifier.lean`, strict replay `theorem-notary/lean-4.30-fresh/v1`)**: Independently replays closed `.olean` bundles with extensions disabled, binding exact source bytes, declarations, axioms, and dependencies.
 - **Level 2a (Local HMAC receipts)**: Re-admits unchanged local consumers against an earlier Level 3 run in **`2.982 s`** instead of **`64.751 s`** (`21.7x` speedup).
-- **Level 2b (`scripts/notary_attestation.py`, `theorem-notary/portable-attestation/v1`)**: Pairs an Ed25519 auditor signature with a small `.lean` statement interface (e.g., `2,972 B` `Erdos848/ProblemCore.lean` + `1,368 B` attestation = **`4,340 B`**, **`0 B` archive downloaded**). Downstream consumers compile corollaries with `lean --trust=0` (`118.948 s` cold with Mathlib, **`0.017 s`** warm HMAC reuse) while surfacing `NotaryPremise.<id>` explicitly in Lean's axiom ledger and keeping the Level 3 archive addressable for full audit.
+- **Level 2b (`scripts/notary_attestation.py`, `theorem-notary/portable-attestation/v1`)**: Pairs an Ed25519 auditor signature with a small `.lean` statement interface (e.g., `2,972 B` `Erdos848/ProblemCore.lean` + `1,368 B` attestation = **`4,340 B`**, **`0 B` archive downloaded**). Downstream consumers compile newly elaborated corollaries with `lean --trust=0` (`65.938 s` cold with local prebuilt Mathlib, **`0.011 s`** warm HMAC reuse) while surfacing `NotaryPremise.<id>` explicitly in Lean's axiom ledger and keeping the Level 3 archive addressable for full audit.
 
 Optional `provider-credit/v1` metadata tracks cryptographic origin attribution (`mathematical_endorsement: false`) separately from mathematical validity, as formalized in [Notary/Composition.lean](Notary/Composition.lean).
 
 ## Quick Verification Commands
 
-Pin toolchain `leanprover/lean4:v4.30.0-rc2` (`elan`) and install Python cryptography (`Notary/requirements.txt`), then run:
+Pin toolchain `leanprover/lean4:v4.30.0-rc2` (`elan`) and install Python cryptography (`Notary/requirements.txt`). Note: `test_notary_attestation.py` requires precompiled local `Mathlib` `.olean`s at base commit `54e71fa9173471d591658f5380c46aaf050bbaae` for the Erdős 848 downstream Mathlib check (`lake exe cache get` before checking out `notary/erdos848-v0` in a clean clone). Then run:
 
 ```text
 python scripts/test_notary_profile.py      # 20 tests: Level 3 Verifier replay, Level 2a HMAC reuse, strict hostile fixtures

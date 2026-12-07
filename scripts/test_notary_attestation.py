@@ -538,10 +538,10 @@ def main() -> None:
         sneaky_consumer.parent.mkdir(parents=True, exist_ok=True)
         sneaky_consumer.write_text(
             'import NotaryExample.TreesInterface\n'
-            'theorem boom : False := NotaryExample.sneak_sorry\n',
+            'theorem boom : False := sneak_sorry\n',
             encoding='utf-8',
         )
-        _expect_notary_error(
+        err6 = _expect_notary_error(
             'interface_axiom_caught_by_lean_audit',
             lambda: compile_and_audit_downstream(
                 attestations=[(sneaky_att, sneaky_trees_iface)],
@@ -592,6 +592,7 @@ def main() -> None:
                 'broader_axiom_policy': err3,
                 'tampered_small_interface': err4,
                 'uncovered_transitive_premise': err5,
+                'interface_axiom_injected': err6,
             },
         }
         write(RESULT_PATH, summary)

@@ -4,7 +4,7 @@ This repository validates both profiles against real `lean --trust=0` executions
 
 ## 1. Strict Level 3 Replay & Level 2a Reuse (`theorem-notary/lean-4.30-fresh/v1`)
 
-Verified via `python scripts/test_notary_profile.py` (20 tests), [reference runner](../scripts/notary_reference_experiment.py), [overlap probe](../scripts/notary_overlap_probe.py), and [dependency probe](../scripts/notary_dependency_probe.py).
+Verified via `python scripts/test_notary_profile.py` (20 tests spanning 15 `attacks_rejected` checks in [`reference-result.json`](reference-result.json)), [reference runner](../scripts/notary_reference_experiment.py), [overlap probe](../scripts/notary_overlap_probe.py), and [dependency probe](../scripts/notary_dependency_probe.py). Note: fresh admission (`64.751 s`) replays the full transitive `Init` stdlib closure (`63.276 s` inside the kernel) instead of trusting prebuilt `Init` `.olean`s as cold `lake build` (`1.841 s`) does.
 
 ### Observed Timings (`Trees -> RoundTrip -> Payload`, [`reference-result.json`](reference-result.json))
 
@@ -31,18 +31,18 @@ Verified via `python scripts/test_notary_profile.py` (20 tests), [reference runn
 
 ## 2. Level 2b Portable Small-Interface Attestation (`theorem-notary/portable-attestation/v1`)
 
-Verified via `python scripts/test_notary_attestation.py` against pinned `leanprover/lean4:v4.30.0-rc2` (`Mathlib` commit `54e71fa9173471d591658f5380c46aaf050bbaae`). All measurements recorded in [`attestation-result.json`](attestation-result.json).
+Verified via `python scripts/test_notary_attestation.py` against pinned `leanprover/lean4:v4.30.0-rc2` (`Mathlib` commit `54e71fa9173471d591658f5380c46aaf050bbaae`; prebuilt local `Init` and `Mathlib` `.olean`s remain in the local TCB under `lean --trust=0`). All measurements recorded in [`attestation-result.json`](attestation-result.json).
 
 ### Multi-Hop `Init` Chain & Erdős Problem 848 Measurements
 
 | Experiment | Metric / Scope | Measured Value |
 |---|---|---:|
-| `Trees -> RoundTrip` (cold) | Level 2b `lean --trust=0` + Lean axiom audit | 4.176 s |
-| `RoundTrip -> Payload` (cold / warm) | Level 2b `lean --trust=0` / local HMAC receipt | 4.848 s / 0.018 s |
+| `Trees -> RoundTrip` (cold) | Level 2b `lean --trust=0` + Lean axiom audit | 4.236 s |
+| `RoundTrip -> Payload` (cold / warm) | Level 2b `lean --trust=0` / local HMAC receipt | 4.598 s / 0.019 s |
 | Erdős 848 full archive (avoided) | `30,638` `.olean`s (`32,249,316,999` B zip / `129,476,102,424` B unpacked) | **0 B downloaded** |
 | Erdős 848 portable package | `ProblemCore.lean` (`2,972` B) + signed attestation (`1,368` B) | **4,340 B** (`4.24 KiB`) |
-| Erdős 848 cold downstream admission | Compile `ProblemCore` + stub + Mathlib corollaries (`94.155 s`) + `audit_axioms.lean` (`24.784 s`) | 118.948 s |
-| Erdős 848 warm unchanged reuse | Local HMAC `attestation-receipt/v1` verification | 0.017 s |
+| Erdős 848 cold downstream admission | Compile `ProblemCore` + stub + Mathlib corollaries (`53.709 s`) + `audit_axioms.lean` (`12.220 s`); separate pre-admission `lake env` lookup `2.220 s` | 65.938 s |
+| Erdős 848 warm unchanged reuse | Local HMAC `attestation-receipt/v1` verification | 0.011 s |
 | Erdős 848 audited axiom ledger | Both downstream corollaries (`erdos848_upper_card_bound`, `erdos848_N25_at_most_one`) | `[Classical.choice, NotaryPremise.erdos848_all_N, Quot.sound, propext]` |
 
 ### Portable-Attestation Hostile Checks
