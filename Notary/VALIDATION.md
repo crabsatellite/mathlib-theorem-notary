@@ -23,7 +23,7 @@ Verified via `python scripts/test_notary_profile.py` (20 tests spanning 15 `atta
 |---|---|
 | Remove consumer theorem selection while keeping prior acceptance | `validate_lock` rejects missing typed nonempty selection. |
 | Modify proof bytes, add undeclared module, or revise source under old lock | SHA-256 inventory and lock checks reject drift; `lake build` fails closed. |
-| Sign a advertised `False` type with valid provider key under a new lock | Kernel type equality disagrees with declared interface and rejects (nested bundles included). |
+| Sign an advertised `False` type with valid provider key under a new lock | Kernel type equality disagrees with declared interface and rejects (nested bundles included). |
 | Conceal inner `sorry` module behind another module's valid proof of same name | Per-module original `ConstantInfo` comparison (`sameOriginal`) + `sorryAx` check reject. |
 | Re-sign inner bundle omitting an actual dependency present only in outer package | Per-realization coverage (`check_realization_coverage`) rejects the inner omission. |
 | Shadow `Lean.Replay` or `Init`, or include `@[init]` file-writing hook | Search-path check rejects before launch; `extensions_initialized = false` leaves marker absent. |
